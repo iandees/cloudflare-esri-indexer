@@ -346,8 +346,6 @@ async function fetchWithTimeout(url, options = {}, timeoutMs = 1000) {
 
 async function processArcGISService(serviceUrl) {
     try {
-        console.log(`📋 Fetching service metadata for: ${serviceUrl}`);
-
         // Ensure the URL ends with the service endpoint
         let baseUrl = serviceUrl;
         if (!baseUrl.endsWith('?f=json')) {
@@ -392,23 +390,19 @@ async function processArcGISService(serviceUrl) {
 
         // Process layers if they exist
         if (serviceInfo.layers && Array.isArray(serviceInfo.layers)) {
-            console.log(`🔄 Processing ${serviceInfo.layers.length} layers...`);
             for (const layer of serviceInfo.layers) {
                 const layerInfo = await processLayer(serviceUrl, layer);
                 processedService.layers.push(layerInfo);
                 processedCount++;
-                console.log(`  ├─ Layer ${layer.id}: "${layer.name}" (${processedCount}/${totalItems})`);
             }
         }
 
         // Process tables if they exist
         if (serviceInfo.tables && Array.isArray(serviceInfo.tables)) {
-            console.log(`🔄 Processing ${serviceInfo.tables.length} tables...`);
             for (const table of serviceInfo.tables) {
                 const tableInfo = await processLayer(serviceUrl, table, true);
                 processedService.layers.push(tableInfo);
                 processedCount++;
-                console.log(`  ├─ Table ${table.id}: "${table.name}" (${processedCount}/${totalItems})`);
             }
         }
 
@@ -535,7 +529,6 @@ async function processCatalog(catalogUrl, env) {
 
             for (const service of catalogInfo.services) {
                 const serviceUrl = buildServiceUrl(catalogUrl, service.name, service.type);
-                console.log(`  ├─ Processing service: ${service.name} (${service.type})`);
 
                 try {
                     const serviceData = await processArcGISService(serviceUrl);
@@ -561,7 +554,6 @@ async function processCatalog(catalogUrl, env) {
 
             for (const folder of catalogInfo.folders) {
                 const folderUrl = buildFolderUrl(catalogUrl, folder);
-                console.log(`  ├─ Recursively processing folder: ${folder}`);
 
                 try {
                     await processCatalog(folderUrl, env);
