@@ -263,6 +263,7 @@ async function processArcGISService(serviceUrl) {
             url: serviceUrl,
             name: serviceInfo.mapName || serviceInfo.serviceName || 'Unnamed Service',
             description: serviceInfo.serviceDescription || serviceInfo.description || '',
+            currentVersion: serviceInfo.currentVersion || 'Unknown',
             spatialReference: serviceInfo.spatialReference,
             initialExtent: serviceInfo.initialExtent,
             fullExtent: serviceInfo.fullExtent,
