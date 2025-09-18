@@ -99,14 +99,26 @@ const indexHTML = html`
                     return;
                 }
                 
-                const html = results.map(service => \`
-                    <div class="service-item">
-                        <h3>\${service.name || 'Unnamed Service'}</h3>
-                        <p><strong>URL:</strong> <a href="\${service.url}" target="_blank">\${service.url}</a></p>
-                        <p><strong>Layers:</strong> \${service.layerCount || 0}</p>
-                        <p><strong>Indexed:</strong> \${new Date(service.indexedAt).toLocaleDateString()}</p>
-                    </div>
-                \`).join('');
+                const html = results.map(service => {
+                    let matchReason = '';
+                    if (service.serviceNameMatch && service.matchingLayers.length > 0) {
+                        matchReason = \`<p><strong>Matches:</strong> Service name and layers: \${service.matchingLayers.join(', ')}</p>\`;
+                    } else if (service.serviceNameMatch) {
+                        matchReason = '<p><strong>Matches:</strong> Service name</p>';
+                    } else if (service.matchingLayers.length > 0) {
+                        matchReason = \`<p><strong>Matches:</strong> Layer(s): \${service.matchingLayers.join(', ')}</p>\`;
+                    }
+
+                    return \`
+                        <div class="service-item">
+                            <h3>\${service.name || 'Unnamed Service'}</h3>
+                            <p><strong>URL:</strong> <a href="\${service.url}" target="_blank">\${service.url}</a></p>
+                            <p><strong>Layers:</strong> \${service.layerCount || 0}</p>
+                            <p><strong>Indexed:</strong> \${new Date(service.indexedAt).toLocaleDateString()}</p>
+                            \${matchReason}
+                        </div>
+                    \`;
+                }).join('');
                 
                 resultsDiv.innerHTML = html;
             } catch (error) {
@@ -165,16 +177,32 @@ app.get('/api/search', async (c) => {
         for (const key of keys) {
             const serviceData = await c.env.INDEXED_SERVICES.get(key.name, 'json');
             if (serviceData) {
-                // Simple search in service name and layer names
-                const searchText = (serviceData.name + ' ' +
-                    (serviceData.layers || []).map(l => l.name).join(' ')).toLowerCase();
+                const lowerQuery = query.toLowerCase();
+                const serviceName = serviceData.name.toLowerCase();
+                const matchingLayers = [];
 
-                if (searchText.includes(query.toLowerCase())) {
+                // Check if service name matches
+                let serviceMatches = serviceName.includes(lowerQuery);
+
+                // Check each layer for matches
+                if (serviceData.layers) {
+                    for (const layer of serviceData.layers) {
+                        const layerName = layer.name ? layer.name.toLowerCase() : '';
+                        if (layerName.includes(lowerQuery)) {
+                            matchingLayers.push(layer.name);
+                        }
+                    }
+                }
+
+                // Include service if either service name or any layer matches
+                if (serviceMatches || matchingLayers.length > 0) {
                     results.push({
                         url: serviceData.url,
                         name: serviceData.name,
                         layerCount: serviceData.layers ? serviceData.layers.length : 0,
-                        indexedAt: serviceData.indexedAt
+                        indexedAt: serviceData.indexedAt,
+                        matchingLayers: matchingLayers,
+                        serviceNameMatch: serviceMatches
                     });
                 }
             }
