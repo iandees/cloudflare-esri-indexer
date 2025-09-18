@@ -18,13 +18,11 @@ dead_letter_queue = "arcgis-dlq"
 # KV namespace for storing indexed data
 [[kv_namespaces]]
 binding = "INDEXED_SERVICES"
-id = "indexed_services"
-preview_id = "indexed_services_preview"
+id = "e6d3e001eb3a443fbb44e724b2d7c8a7"
 
 [[kv_namespaces]]
 binding = "PROGRESS_TRACKER"
-id = "progress_tracker"
-preview_id = "progress_tracker_preview"
+id = "6d7201531e46432aa2597230df0a0440"
 
 # Environment variables
 [vars]
