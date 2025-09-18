@@ -46,8 +46,20 @@ const indexHTML = html`
         <div class="form-group">
             <label for="searchQuery">Search layers:</label>
             <input type="text" id="searchQuery" placeholder="Enter search terms...">
-            <button onclick="searchServices()">Search</button>
         </div>
+        <div class="form-group">
+            <label>Service Types:</label>
+            <div id="serviceTypeCheckboxes">
+                <label><input type="checkbox" value="MapServer" checked> MapServer</label>
+                <label><input type="checkbox" value="FeatureServer" checked> FeatureServer</label>
+                <label><input type="checkbox" value="ImageServer" checked> ImageServer</label>
+                <label><input type="checkbox" value="GeocodeServer" checked> GeocodeServer</label>
+                <label><input type="checkbox" value="NetworkServer" checked> NetworkServer</label>
+                <label><input type="checkbox" value="GlobeServer" checked> GlobeServer</label>
+                <label><input type="checkbox" value="GPServer" checked> GPServer</label>
+            </div>
+        </div>
+        <button onclick="searchServices()">Search</button>
         <div id="searchResults" class="results"></div>
     </div>
 
@@ -84,14 +96,18 @@ const indexHTML = html`
         async function searchServices() {
             const query = document.getElementById('searchQuery').value;
             const resultsDiv = document.getElementById('searchResults');
-            
-            if (!query) {
+            const typeCheckboxes = document.querySelectorAll('#serviceTypeCheckboxes input[type="checkbox"]');
+            const selectedTypes = Array.from(typeCheckboxes).filter(cb => cb.checked).map(cb => cb.value);
+            let url = \`/api/search?q=\${encodeURIComponent(query)}\`;
+            if (selectedTypes.length > 0) {
+                url += \`&type=\${encodeURIComponent(selectedTypes.join(','))}\`;
+            }
+            if (!query && selectedTypes.length === 0) {
                 resultsDiv.innerHTML = '';
                 return;
             }
-            
             try {
-                const response = await fetch(\`/api/search?q=\${encodeURIComponent(query)}\`);
+                const response = await fetch(url);
                 const results = await response.json();
                 
                 if (results.length === 0) {
@@ -114,6 +130,7 @@ const indexHTML = html`
                             <h3>\${service.name || 'Unnamed Service'}</h3>
                             <p><strong>URL:</strong> <a href="\${service.url}" target="_blank">\${service.url}</a></p>
                             <p><strong>Layers:</strong> \${service.layerCount || 0}</p>
+                            <p><strong>Type:</strong> \${service.serviceType || 'Unknown'}</p>
                             <p><strong>Indexed:</strong> \${new Date(service.indexedAt).toLocaleDateString()}</p>
                             \${matchReason}
                         </div>
@@ -164,8 +181,13 @@ app.post('/api/submit', async (c) => {
 app.get('/api/search', async (c) => {
     try {
         const query = c.req.query('q');
+        const typeParam = c.req.query('type'); // comma-separated list
+        let typeFilter = null;
+        if (typeParam) {
+            typeFilter = typeParam.split(',').map(t => t.trim().toLowerCase());
+        }
 
-        if (!query) {
+        if (!query && !typeFilter) {
             return c.json([]);
         }
 
@@ -177,26 +199,31 @@ app.get('/api/search', async (c) => {
         for (const key of keys) {
             const serviceData = await c.env.INDEXED_SERVICES.get(key.name, 'json');
             if (serviceData) {
-                const lowerQuery = query.toLowerCase();
-                const serviceName = serviceData.name.toLowerCase();
+                const lowerQuery = query ? query.toLowerCase() : '';
+                const serviceName = serviceData.name ? serviceData.name.toLowerCase() : '';
                 const serviceIdentifier = serviceData.serviceIdentifier ? serviceData.serviceIdentifier.toLowerCase() : '';
+                const serviceType = serviceData.serviceType ? serviceData.serviceType.toLowerCase() : '';
                 const matchingLayers = [];
 
                 // Check if service name matches
-                let serviceMatches = serviceName.includes(lowerQuery);
+                let serviceMatches = lowerQuery ? serviceName.includes(lowerQuery) : false;
                 // Check if service identifier matches
-                let identifierMatches = serviceIdentifier.includes(lowerQuery);
+                let identifierMatches = lowerQuery ? serviceIdentifier.includes(lowerQuery) : false;
                 // Check each layer for matches
                 if (serviceData.layers) {
                     for (const layer of serviceData.layers) {
                         const layerName = layer.name ? layer.name.toLowerCase() : '';
-                        if (layerName.includes(lowerQuery)) {
+                        if (lowerQuery && layerName.includes(lowerQuery)) {
                             matchingLayers.push(layer.name);
                         }
                     }
                 }
-                // Include service if any match
-                if (serviceMatches || identifierMatches || matchingLayers.length > 0) {
+                // Filter by service type if provided
+                if (typeFilter && !typeFilter.includes(serviceType)) {
+                    continue;
+                }
+                // Include service if any match or if only filtering by type
+                if ((lowerQuery && (serviceMatches || identifierMatches || matchingLayers.length > 0)) || (!lowerQuery && typeFilter)) {
                     results.push({
                         url: serviceData.url,
                         name: serviceData.name,
@@ -205,7 +232,8 @@ app.get('/api/search', async (c) => {
                         indexedAt: serviceData.indexedAt,
                         matchingLayers: matchingLayers,
                         serviceNameMatch: serviceMatches,
-                        identifierMatch: identifierMatches
+                        identifierMatch: identifierMatches,
+                        serviceType: serviceData.serviceType
                     });
                 }
             }
@@ -278,6 +306,12 @@ function getServiceIdentifier(url) {
     return match ? match[1] : null;
 }
 
+// Helper to extract service type from URL
+function getServiceTypeFromUrl(url) {
+    const match = url.match(/\/(MapServer|FeatureServer|ImageServer|GeocodeServer|NetworkServer|GlobeServer|GPServer)(?:\/?|$)/);
+    return match ? match[1] : 'Unknown';
+}
+
 async function processArcGISService(serviceUrl) {
     try {
         console.log(`📋 Fetching service metadata for: ${serviceUrl}`);
@@ -311,7 +345,7 @@ async function processArcGISService(serviceUrl) {
             spatialReference: serviceInfo.spatialReference,
             initialExtent: serviceInfo.initialExtent,
             fullExtent: serviceInfo.fullExtent,
-            serviceType: serviceInfo.serviceType || 'Unknown',
+            serviceType: getServiceTypeFromUrl(serviceUrl), // Use extracted type
             capabilities: serviceInfo.capabilities,
             layers: []
         };
@@ -353,8 +387,7 @@ async function processArcGISService(serviceUrl) {
 async function processLayer(serviceUrl, layerDef, isTable = false) {
     try {
         const layerId = layerDef.id;
-        const layerUrl = `${serviceUrl.replace(/\/$/, '')}/${layerId}?f=json`;
-
+        const layerUrl = serviceUrl.replace(/\/$/, '') + '/' + layerId + '?f=json';
         // Fetch detailed layer information
         const response = await fetch(layerUrl);
         let detailedInfo = {};
@@ -365,7 +398,7 @@ async function processLayer(serviceUrl, layerDef, isTable = false) {
 
         return {
             id: layerId,
-            name: layerDef.name || detailedInfo.name || `${isTable ? 'Table' : 'Layer'} ${layerId}`,
+            name: layerDef.name || detailedInfo.name || (isTable ? 'Table ' + layerId : 'Layer ' + layerId),
             type: isTable ? 'table' : 'layer',
             parentLayerId: layerDef.parentLayerId,
             defaultVisibility: layerDef.defaultVisibility,
@@ -385,12 +418,11 @@ async function processLayer(serviceUrl, layerDef, isTable = false) {
             drawingInfo: detailedInfo.drawingInfo
         };
     } catch (error) {
-        console.error(`Error processing layer ${layerDef.id}:`, error);
-
+        console.error('Error processing layer ' + layerDef.id + ':', error);
         // Return basic info even if detailed fetch fails
         return {
             id: layerDef.id,
-            name: layerDef.name || `${isTable ? 'Table' : 'Layer'} ${layerDef.id}`,
+            name: layerDef.name || (isTable ? 'Table ' + layerDef.id : 'Layer ' + layerDef.id),
             type: isTable ? 'table' : 'layer',
             parentLayerId: layerDef.parentLayerId,
             defaultVisibility: layerDef.defaultVisibility,
@@ -418,8 +450,7 @@ function isCatalogUrl(url) {
 
     // Check if it ends with a service type
     const serviceTypes = ['MapServer', 'FeatureServer', 'ImageServer', 'GeocodeServer', 'NetworkServer', 'GlobeServer', 'GPServer'];
-    const hasServiceType = serviceTypes.some(type => url.includes(`/${type}`));
-
+    const hasServiceType = serviceTypes.some(type => url.includes('/' + type));
     return !hasServiceType; // If no service type, it's likely a folder/catalog
 }
 
@@ -509,12 +540,11 @@ function buildServiceUrl(catalogUrl, serviceName, serviceType) {
     // We need to extract just the service name part
     const serviceNameParts = serviceName.split('/');
     const actualServiceName = serviceNameParts[serviceNameParts.length - 1];
-
-    return `${baseUrl}/${actualServiceName}/${serviceType}`;
+    return baseUrl + '/' + actualServiceName + '/' + serviceType;
 }
 
 // Build folder URL from catalog and folder name
 function buildFolderUrl(catalogUrl, folderName) {
     const baseUrl = catalogUrl.replace(/\?f=json$/, '').replace(/\/$/, '');
-    return `${baseUrl}/${folderName}`;
+    return baseUrl + '/' + folderName;
 }
