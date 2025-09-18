@@ -212,8 +212,31 @@ const indexHTML = `
 </html>`;
 
 // Main page route
-app.get('/', (c) => {
-    return c.html(indexHTML);
+app.get('/', async (c) => {
+    // Count total servers processed and total services indexed
+    let totalServers = 0;
+    let totalServices = 0;
+    try {
+        // List all keys in the INDEXED_SERVICES KV
+        const { keys } = await c.env.INDEXED_SERVICES.list();
+        totalServers = keys.length;
+        // For each server, count layers (services)
+        for (const key of keys) {
+            const serviceData = await c.env.INDEXED_SERVICES.get(key.name, 'json');
+            if (serviceData && Array.isArray(serviceData.layers)) {
+                totalServices += serviceData.layers.length;
+            }
+        }
+    } catch (err) {
+        // If error, just show 0
+        totalServers = 0;
+        totalServices = 0;
+    }
+    // Inject counter into HTML
+    const counterHtml = `<div style="margin-bottom: 24px; padding: 12px; background: #f5f5f5; border-radius: 6px; font-size: 1.1em;">
+        <strong>Total servers processed:</strong> ${totalServers} &nbsp; | &nbsp; <strong>Total services indexed:</strong> ${totalServices}
+    </div>`;
+    return c.html(indexHTML.replace('<body>', `<body>${counterHtml}`));
 });
 
 // API endpoint to submit a service URL for indexing
