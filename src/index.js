@@ -326,6 +326,24 @@ function getServiceTypeFromUrl(url) {
     return match ? match[1] : 'Unknown';
 }
 
+// Helper for fetch with timeout
+async function fetchWithTimeout(url, options = {}, timeoutMs = 1000) {
+    const controller = new AbortController();
+    const id = setTimeout(() => controller.abort(), timeoutMs);
+    options.signal = controller.signal;
+    try {
+        const response = await fetch(url, options);
+        clearTimeout(id);
+        return response;
+    } catch (err) {
+        clearTimeout(id);
+        if (err.name === 'AbortError') {
+            throw new Error('Fetch timed out');
+        }
+        throw err;
+    }
+}
+
 async function processArcGISService(serviceUrl) {
     try {
         console.log(`📋 Fetching service metadata for: ${serviceUrl}`);
@@ -336,9 +354,14 @@ async function processArcGISService(serviceUrl) {
             baseUrl = baseUrl.replace(/\/$/, '') + '?f=json';
         }
 
-        // Fetch service metadata
+        // Fetch service metadata with timeout
         console.log(`🌐 Fetching metadata from: ${baseUrl}`);
-        const response = await fetch(baseUrl);
+        let response;
+        try {
+            response = await fetchWithTimeout(baseUrl, {}, 1000);
+        } catch (err) {
+            throw new Error(`Failed to fetch service metadata: ${err.message}`);
+        }
         if (!response.ok) {
             throw new Error(`Failed to fetch service metadata: ${response.status}`);
         }
@@ -402,12 +425,19 @@ async function processLayer(serviceUrl, layerDef, isTable = false) {
     try {
         const layerId = layerDef.id;
         const layerUrl = serviceUrl.replace(/\/$/, '') + '/' + layerId + '?f=json';
-        // Fetch detailed layer information
-        const response = await fetch(layerUrl);
+        // Fetch detailed layer information with timeout
         let detailedInfo = {};
-
-        if (response.ok) {
-            detailedInfo = await response.json();
+        try {
+            const response = await fetchWithTimeout(layerUrl, {}, 1000);
+            if (response.ok) {
+                detailedInfo = await response.json();
+            }
+        } catch (err) {
+            if (err.message === 'Fetch timed out') {
+                detailedInfo = { error: 'Layer fetch timed out' };
+            } else {
+                throw err;
+            }
         }
 
         return {
@@ -479,14 +509,18 @@ async function processCatalog(catalogUrl, env) {
             baseUrl = baseUrl.replace(/\/$/, '') + '?f=json';
         }
 
-        // Fetch catalog metadata
-        const response = await fetch(baseUrl);
+        // Fetch catalog metadata with timeout
+        let response;
+        try {
+            response = await fetchWithTimeout(baseUrl, {}, 1000);
+        } catch (err) {
+            throw new Error(`Failed to fetch catalog: ${err.message}`);
+        }
         if (!response.ok) {
             throw new Error(`Failed to fetch catalog: ${response.status}`);
         }
 
         const catalogInfo = await response.json();
-
         if (catalogInfo.error) {
             throw new Error(`ArcGIS catalog error: ${catalogInfo.error.message}`);
         }
