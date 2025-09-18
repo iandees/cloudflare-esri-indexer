@@ -179,11 +179,13 @@ app.get('/api/search', async (c) => {
             if (serviceData) {
                 const lowerQuery = query.toLowerCase();
                 const serviceName = serviceData.name.toLowerCase();
+                const serviceIdentifier = serviceData.serviceIdentifier ? serviceData.serviceIdentifier.toLowerCase() : '';
                 const matchingLayers = [];
 
                 // Check if service name matches
                 let serviceMatches = serviceName.includes(lowerQuery);
-
+                // Check if service identifier matches
+                let identifierMatches = serviceIdentifier.includes(lowerQuery);
                 // Check each layer for matches
                 if (serviceData.layers) {
                     for (const layer of serviceData.layers) {
@@ -193,16 +195,17 @@ app.get('/api/search', async (c) => {
                         }
                     }
                 }
-
-                // Include service if either service name or any layer matches
-                if (serviceMatches || matchingLayers.length > 0) {
+                // Include service if any match
+                if (serviceMatches || identifierMatches || matchingLayers.length > 0) {
                     results.push({
                         url: serviceData.url,
                         name: serviceData.name,
+                        serviceIdentifier: serviceData.serviceIdentifier,
                         layerCount: serviceData.layers ? serviceData.layers.length : 0,
                         indexedAt: serviceData.indexedAt,
                         matchingLayers: matchingLayers,
-                        serviceNameMatch: serviceMatches
+                        serviceNameMatch: serviceMatches,
+                        identifierMatch: identifierMatches
                     });
                 }
             }
@@ -269,6 +272,12 @@ export default {
     }
 };
 
+// Helper to extract service identifier from URL
+function getServiceIdentifier(url) {
+    const match = url.match(/\/rest\/services\/(.+?)\/(MapServer|FeatureServer|ImageServer|GeocodeServer|NetworkServer|GlobeServer|GPServer)/);
+    return match ? match[1] : null;
+}
+
 async function processArcGISService(serviceUrl) {
     try {
         console.log(`📋 Fetching service metadata for: ${serviceUrl}`);
@@ -296,6 +305,7 @@ async function processArcGISService(serviceUrl) {
         const processedService = {
             url: serviceUrl,
             name: serviceInfo.mapName || serviceInfo.serviceName || 'Unnamed Service',
+            serviceIdentifier: getServiceIdentifier(serviceUrl),
             description: serviceInfo.serviceDescription || serviceInfo.description || '',
             currentVersion: serviceInfo.currentVersion || 'Unknown',
             spatialReference: serviceInfo.spatialReference,
