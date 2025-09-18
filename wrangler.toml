@@ -21,6 +21,11 @@ binding = "INDEXED_SERVICES"
 id = "indexed_services"
 preview_id = "indexed_services_preview"
 
+[[kv_namespaces]]
+binding = "PROGRESS_TRACKER"
+id = "progress_tracker"
+preview_id = "progress_tracker_preview"
+
 # Environment variables
 [vars]
 ENVIRONMENT = "development"
