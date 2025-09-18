@@ -27,3 +27,6 @@ id = "6d7201531e46432aa2597230df0a0440"
 # Environment variables
 [vars]
 ENVIRONMENT = "development"
+
+[observability.logs]
+enabled = true

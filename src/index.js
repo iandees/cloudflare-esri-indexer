@@ -621,28 +621,33 @@ function isCatalogUrl(url) {
 async function processCatalog(catalogUrl, env, parentProgressKey = null) {
     try {
         console.log(`📂 Processing catalog: ${catalogUrl}`);
+
         let baseUrl = catalogUrl;
         if (!baseUrl.endsWith('?f=json')) {
             baseUrl = baseUrl.replace(/\/$/, '') + '?f=json';
         }
+
         let response;
         try {
             response = await fetchWithTimeout(baseUrl, {}, 1000);
         } catch (err) {
             throw new Error(`Failed to fetch catalog: ${err.message}`);
         }
+
         if (!response.ok) {
             throw new Error(`Failed to fetch catalog: ${response.status}`);
         }
+
         const catalogInfo = await response.json();
         if (catalogInfo.error) {
             throw new Error(`ArcGIS catalog error: ${catalogInfo.error.message}`);
         }
+
         let totalServices = 0;
         let totalFolders = 0;
         let servicesIndexed = 0;
-        // If parentProgressKey is set, use it for updating progress
-        // Process services in this catalog level
+
+        // Process services in this catalog
         if (catalogInfo.services && Array.isArray(catalogInfo.services)) {
             totalServices = catalogInfo.services.length;
             console.log(`📋 Found ${totalServices} services in catalog`);
@@ -680,21 +685,24 @@ async function processCatalog(catalogUrl, env, parentProgressKey = null) {
                 }
             }
         }
+
         // Process folders (sub-catalogs) if they exist
-        if (catalogInfo.subFolders && Array.isArray(catalogInfo.subFolders)) {
-            totalFolders = catalogInfo.subFolders.length;
-            console.log(`📂 Found ${totalFolders} sub-folders in catalog`);
-            for (const folder of catalogInfo.subFolders) {
-                const folderUrl = catalogUrl.replace(/\/$/, '') + '/' + folder.name;
+        if (catalogInfo.folders && Array.isArray(catalogInfo.folders)) {
+            totalFolders = catalogInfo.folders.length;
+            console.log(`📂 Found ${totalFolders} folders in catalog`);
+
+            for (const folder of catalogInfo.folders) {
+                const folderUrl = catalogUrl.replace(/\/$/, '') + '/' + folder;
                 try {
                     await processCatalog(folderUrl, env, parentProgressKey);
-                    servicesIndexed++; // Increment for each processed folder
                 } catch (folderError) {
                     console.error(`❌ Failed to process folder ${folderUrl}:`, folderError);
                 }
             }
         }
+
         console.log(`✅ Catalog processing complete: ${catalogUrl} (${servicesIndexed} services indexed)`);
+
         // Final update to parent progress if applicable
         if (parentProgressKey) {
             await env.PROGRESS_TRACKER.put(parentProgressKey, JSON.stringify({
@@ -721,8 +729,9 @@ async function processCatalog(catalogUrl, env, parentProgressKey = null) {
 
 // Build full service URL from catalog URL and service name/type
 function buildServiceUrl(catalogUrl, serviceName, serviceType) {
-    // Remove trailing slash
-    let baseUrl = catalogUrl.replace(/\/$/, '');
-    // If baseUrl ends with /rest/services or /rest/services/<folder>, just append /serviceName/serviceType
-    return baseUrl + '/' + serviceName + (serviceType ? '/' + serviceType : '');
+    // Extract the root /rest/services part from the catalogUrl
+    const match = catalogUrl.match(/^(https?:\/\/[^\/]+\/arcgis\/rest\/services)/);
+    const rootUrl = match ? match[1] : catalogUrl.replace(/\/?$/, '');
+    // Build the service URL
+    return rootUrl + '/' + serviceName + (serviceType ? '/' + serviceType : '');
 }
