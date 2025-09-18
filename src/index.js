@@ -1,6 +1,5 @@
 import { Hono } from 'hono';
 import { cors } from 'hono/cors';
-import { html } from 'hono/html';
 
 const app = new Hono();
 
@@ -8,7 +7,7 @@ const app = new Hono();
 app.use('/api/*', cors());
 
 // HTML template for the web interface
-const indexHTML = html`
+const indexHTML = `
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -16,7 +15,7 @@ const indexHTML = html`
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>ArcGIS Service Indexer</title>
     <style>
-        body { font-family: Arial, sans-serif; max-width: 800px; margin: 0 auto; padding: 20px; }
+        body { font-family: Arial, sans-serif; max-width: 1200px; margin: 0 auto; padding: 20px; }
         .form-group { margin-bottom: 20px; }
         label { display: block; margin-bottom: 5px; font-weight: bold; }
         input[type="url"] { width: 100%; padding: 10px; border: 1px solid #ddd; border-radius: 4px; }
@@ -24,7 +23,10 @@ const indexHTML = html`
         button:hover { background: #0052a3; }
         .search-section { margin-top: 40px; padding-top: 20px; border-top: 1px solid #eee; }
         .results { margin-top: 20px; }
-        .service-item { border: 1px solid #ddd; padding: 15px; margin-bottom: 10px; border-radius: 4px; }
+        .service-item { border: 1px solid #ddd; padding: 10px 15px; margin-bottom: 8px; border-radius: 4px; display: flex; flex-direction: column; gap: 4px; }
+        .service-header { font-size: 1.1em; font-weight: bold; display: flex; align-items: center; gap: 8px; }
+        .service-url { font-size: 0.95em; color: #0066cc; word-break: break-all; }
+        .service-meta { font-size: 0.9em; color: #555; display: flex; gap: 16px; }
         .status { padding: 10px; margin: 10px 0; border-radius: 4px; }
         .status.success { background: #d4edda; color: #155724; }
         .status.error { background: #f8d7da; color: #721c24; }
@@ -50,13 +52,13 @@ const indexHTML = html`
         <div class="form-group">
             <label>Service Types:</label>
             <div id="serviceTypeCheckboxes">
-                <label><input type="checkbox" value="MapServer" checked> MapServer</label>
-                <label><input type="checkbox" value="FeatureServer" checked> FeatureServer</label>
-                <label><input type="checkbox" value="ImageServer" checked> ImageServer</label>
-                <label><input type="checkbox" value="GeocodeServer" checked> GeocodeServer</label>
-                <label><input type="checkbox" value="NetworkServer" checked> NetworkServer</label>
-                <label><input type="checkbox" value="GlobeServer" checked> GlobeServer</label>
-                <label><input type="checkbox" value="GPServer" checked> GPServer</label>
+                <label><input type="checkbox" value="MapServer" checked> 🗺️ MapServer</label>
+                <label><input type="checkbox" value="FeatureServer" checked> 📝 FeatureServer</label>
+                <label><input type="checkbox" value="ImageServer" checked> 🖼️ ImageServer</label>
+                <label><input type="checkbox" value="GeocodeServer" checked> 📍 GeocodeServer</label>
+                <label><input type="checkbox" value="NetworkServer" checked> 🛣️ NetworkServer</label>
+                <label><input type="checkbox" value="GlobeServer" checked> 🌐 GlobeServer</label>
+                <label><input type="checkbox" value="GPServer" checked> ⚙️ GPServer</label>
             </div>
         </div>
         <button onclick="searchServices()">Search</button>
@@ -86,7 +88,7 @@ const indexHTML = html`
                     statusDiv.innerHTML = '<div class="status success">Service submitted for indexing!</div>';
                     document.getElementById('serviceUrl').value = '';
                 } else {
-                    statusDiv.innerHTML = \`<div class="status error">Error: \${result.error}</div>\`;
+                    statusDiv.innerHTML = '<div class="status error">Error: ' + result.error + '</div>';
                 }
             } catch (error) {
                 statusDiv.innerHTML = '<div class="status error">Network error occurred</div>';
@@ -98,9 +100,9 @@ const indexHTML = html`
             const resultsDiv = document.getElementById('searchResults');
             const typeCheckboxes = document.querySelectorAll('#serviceTypeCheckboxes input[type="checkbox"]');
             const selectedTypes = Array.from(typeCheckboxes).filter(cb => cb.checked).map(cb => cb.value);
-            let url = \`/api/search?q=\${encodeURIComponent(query)}\`;
+            let url = '/api/search?q=' + encodeURIComponent(query);
             if (selectedTypes.length > 0) {
-                url += \`&type=\${encodeURIComponent(selectedTypes.join(','))}\`;
+                url += '&type=' + encodeURIComponent(selectedTypes.join(','));
             }
             if (!query && selectedTypes.length === 0) {
                 resultsDiv.innerHTML = '';
@@ -115,26 +117,38 @@ const indexHTML = html`
                     return;
                 }
                 
-                const html = results.map(service => {
-                    let matchReason = '';
+                const emojiMap = {
+                    'MapServer': '🗺️',
+                    'FeatureServer': '📝',
+                    'ImageServer': '🖼️',
+                    'GeocodeServer': '📍',
+                    'NetworkServer': '🛣️',
+                    'GlobeServer': '🌐',
+                    'GPServer': '⚙️'
+                };
+                const html = results.map(function(service) {
+                    // Use serviceIdentifier if available, else fallback to url
+                    var identifier = service.serviceIdentifier || service.url || 'Unknown Service';
+                    var emoji = emojiMap[service.serviceType] || '';
+                    var matchReason = '';
                     if (service.serviceNameMatch && service.matchingLayers.length > 0) {
-                        matchReason = \`<p><strong>Matches:</strong> Service name and layers: \${service.matchingLayers.join(', ')}</p>\`;
+                        matchReason = '<span><strong>Matches:</strong> Service name and layers: ' + service.matchingLayers.join(', ') + '</span>';
                     } else if (service.serviceNameMatch) {
-                        matchReason = '<p><strong>Matches:</strong> Service name</p>';
+                        matchReason = '<span><strong>Matches:</strong> Service name</span>';
                     } else if (service.matchingLayers.length > 0) {
-                        matchReason = \`<p><strong>Matches:</strong> Layer(s): \${service.matchingLayers.join(', ')}</p>\`;
+                        matchReason = '<span><strong>Matches:</strong> Layer(s): ' + service.matchingLayers.join(', ') + '</span>';
                     }
-
-                    return \`
-                        <div class="service-item">
-                            <h3>\${service.name || 'Unnamed Service'}</h3>
-                            <p><strong>URL:</strong> <a href="\${service.url}" target="_blank">\${service.url}</a></p>
-                            <p><strong>Layers:</strong> \${service.layerCount || 0}</p>
-                            <p><strong>Type:</strong> \${service.serviceType || 'Unknown'}</p>
-                            <p><strong>Indexed:</strong> \${new Date(service.indexedAt).toLocaleDateString()}</p>
-                            \${matchReason}
-                        </div>
-                    \`;
+                    return (
+                        '<div class="service-item">' +
+                            '<div class="service-header">' + emoji + ' ' + identifier + '</div>' +
+                            '<div class="service-url"><a href="' + service.url + '" target="_blank">' + service.url + '</a></div>' +
+                            '<div class="service-meta">' +
+                                '<span><strong>Type:</strong> ' + emoji + ' ' + (service.serviceType || 'Unknown') + '</span>' +
+                                '<span><strong>Indexed:</strong> ' + (service.indexedAt ? new Date(service.indexedAt).toLocaleDateString() : '') + '</span>' +
+                            '</div>' +
+                            matchReason +
+                        '</div>'
+                    );
                 }).join('');
                 
                 resultsDiv.innerHTML = html;

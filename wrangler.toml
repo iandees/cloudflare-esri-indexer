@@ -1,6 +1,6 @@
 name = "cloudflare-esri-indexer"
 main = "src/index.js"
-compatibility_date = "2024-09-02"
+compatibility_date = "2024-09-23"
 compatibility_flags = ["nodejs_compat"]
 
 # Queue for processing ArcGIS URLs
