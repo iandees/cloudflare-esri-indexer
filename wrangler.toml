@@ -1,0 +1,26 @@
+name = "cloudflare-esri-indexer"
+main = "src/index.js"
+compatibility_date = "2024-09-02"
+compatibility_flags = ["nodejs_compat"]
+
+# Queue for processing ArcGIS URLs
+[[queues.producers]]
+queue = "arcgis-processing-queue"
+binding = "ARCGIS_QUEUE"
+
+[[queues.consumers]]
+queue = "arcgis-processing-queue"
+max_batch_size = 1
+max_batch_timeout = 30
+max_retries = 3
+dead_letter_queue = "arcgis-dlq"
+
+# KV namespace for storing indexed data
+[[kv_namespaces]]
+binding = "INDEXED_SERVICES"
+id = "indexed_services"
+preview_id = "indexed_services_preview"
+
+# Environment variables
+[vars]
+ENVIRONMENT = "development"

@@ -1,0 +1,358 @@
+import { Hono } from 'hono';
+import { cors } from 'hono/cors';
+import { html } from 'hono/html';
+
+const app = new Hono();
+
+// Enable CORS for API endpoints
+app.use('/api/*', cors());
+
+// HTML template for the web interface
+const indexHTML = html`
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ArcGIS Service Indexer</title>
+    <style>
+        body { font-family: Arial, sans-serif; max-width: 800px; margin: 0 auto; padding: 20px; }
+        .form-group { margin-bottom: 20px; }
+        label { display: block; margin-bottom: 5px; font-weight: bold; }
+        input[type="url"] { width: 100%; padding: 10px; border: 1px solid #ddd; border-radius: 4px; }
+        button { background: #0066cc; color: white; padding: 10px 20px; border: none; border-radius: 4px; cursor: pointer; }
+        button:hover { background: #0052a3; }
+        .search-section { margin-top: 40px; padding-top: 20px; border-top: 1px solid #eee; }
+        .results { margin-top: 20px; }
+        .service-item { border: 1px solid #ddd; padding: 15px; margin-bottom: 10px; border-radius: 4px; }
+        .status { padding: 10px; margin: 10px 0; border-radius: 4px; }
+        .status.success { background: #d4edda; color: #155724; }
+        .status.error { background: #f8d7da; color: #721c24; }
+    </style>
+</head>
+<body>
+    <h1>ArcGIS Service Indexer</h1>
+    
+    <div class="form-group">
+        <label for="serviceUrl">ArcGIS REST Service URL:</label>
+        <input type="url" id="serviceUrl" placeholder="https://services.arcgis.com/example/arcgis/rest/services/MyService/MapServer">
+        <button onclick="submitService()">Submit for Indexing</button>
+    </div>
+    
+    <div id="status"></div>
+    
+    <div class="search-section">
+        <h2>Search Indexed Services</h2>
+        <div class="form-group">
+            <label for="searchQuery">Search layers:</label>
+            <input type="text" id="searchQuery" placeholder="Enter search terms...">
+            <button onclick="searchServices()">Search</button>
+        </div>
+        <div id="searchResults" class="results"></div>
+    </div>
+
+    <script>
+        async function submitService() {
+            const url = document.getElementById('serviceUrl').value;
+            const statusDiv = document.getElementById('status');
+            
+            if (!url) {
+                statusDiv.innerHTML = '<div class="status error">Please enter a valid URL</div>';
+                return;
+            }
+            
+            try {
+                const response = await fetch('/api/submit', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ url })
+                });
+                
+                const result = await response.json();
+                
+                if (response.ok) {
+                    statusDiv.innerHTML = '<div class="status success">Service submitted for indexing!</div>';
+                    document.getElementById('serviceUrl').value = '';
+                } else {
+                    statusDiv.innerHTML = \`<div class="status error">Error: \${result.error}</div>\`;
+                }
+            } catch (error) {
+                statusDiv.innerHTML = '<div class="status error">Network error occurred</div>';
+            }
+        }
+        
+        async function searchServices() {
+            const query = document.getElementById('searchQuery').value;
+            const resultsDiv = document.getElementById('searchResults');
+            
+            if (!query) {
+                resultsDiv.innerHTML = '';
+                return;
+            }
+            
+            try {
+                const response = await fetch(\`/api/search?q=\${encodeURIComponent(query)}\`);
+                const results = await response.json();
+                
+                if (results.length === 0) {
+                    resultsDiv.innerHTML = '<p>No results found.</p>';
+                    return;
+                }
+                
+                const html = results.map(service => \`
+                    <div class="service-item">
+                        <h3>\${service.name || 'Unnamed Service'}</h3>
+                        <p><strong>URL:</strong> <a href="\${service.url}" target="_blank">\${service.url}</a></p>
+                        <p><strong>Layers:</strong> \${service.layerCount || 0}</p>
+                        <p><strong>Indexed:</strong> \${new Date(service.indexedAt).toLocaleDateString()}</p>
+                    </div>
+                \`).join('');
+                
+                resultsDiv.innerHTML = html;
+            } catch (error) {
+                resultsDiv.innerHTML = '<p>Error searching services</p>';
+            }
+        }
+    </script>
+</body>
+</html>`;
+
+// Main page route
+app.get('/', (c) => {
+    return c.html(indexHTML);
+});
+
+// API endpoint to submit a service URL for indexing
+app.post('/api/submit', async (c) => {
+    try {
+        const { url } = await c.req.json();
+
+        if (!url || !url.startsWith('http')) {
+            return c.json({ error: 'Invalid URL provided' }, 400);
+        }
+
+        // Validate that it's an ArcGIS REST service URL
+        if (!url.includes('rest/services')) {
+            return c.json({ error: 'URL must be an ArcGIS REST service URL' }, 400);
+        }
+
+        // Add to processing queue
+        await c.env.ARCGIS_QUEUE.send({
+            url,
+            submittedAt: new Date().toISOString()
+        });
+
+        return c.json({ message: 'Service submitted for indexing', url });
+    } catch (error) {
+        return c.json({ error: 'Failed to submit service' }, 500);
+    }
+});
+
+// API endpoint to search indexed services
+app.get('/api/search', async (c) => {
+    try {
+        const query = c.req.query('q');
+
+        if (!query) {
+            return c.json([]);
+        }
+
+        // List all keys in the KV store
+        const { keys } = await c.env.INDEXED_SERVICES.list();
+        const results = [];
+
+        // Search through indexed services
+        for (const key of keys) {
+            const serviceData = await c.env.INDEXED_SERVICES.get(key.name, 'json');
+            if (serviceData) {
+                // Simple search in service name and layer names
+                const searchText = (serviceData.name + ' ' +
+                    (serviceData.layers || []).map(l => l.name).join(' ')).toLowerCase();
+
+                if (searchText.includes(query.toLowerCase())) {
+                    results.push({
+                        url: serviceData.url,
+                        name: serviceData.name,
+                        layerCount: serviceData.layers ? serviceData.layers.length : 0,
+                        indexedAt: serviceData.indexedAt
+                    });
+                }
+            }
+        }
+
+        return c.json(results);
+    } catch (error) {
+        return c.json({ error: 'Search failed' }, 500);
+    }
+});
+
+// API endpoint to get service details
+app.get('/api/service/:id', async (c) => {
+    try {
+        const id = c.req.param('id');
+        const serviceData = await c.env.INDEXED_SERVICES.get(id, 'json');
+
+        if (!serviceData) {
+            return c.json({ error: 'Service not found' }, 404);
+        }
+
+        return c.json(serviceData);
+    } catch (error) {
+        return c.json({ error: 'Failed to get service details' }, 500);
+    }
+});
+
+export default {
+    fetch: app.fetch,
+
+    // Queue handler for processing ArcGIS services
+    async queue(batch, env) {
+        for (const message of batch.messages) {
+            try {
+                const { url, submittedAt } = message.body;
+                console.log(`🚀 Starting to process ArcGIS service: ${url}`);
+
+                // Process the ArcGIS service
+                const serviceData = await processArcGISService(url);
+
+                // Store in KV with URL hash as key
+                const serviceKey = btoa(url).replace(/[^a-zA-Z0-9]/g, '');
+                await env.INDEXED_SERVICES.put(serviceKey, JSON.stringify({
+                    ...serviceData,
+                    submittedAt,
+                    indexedAt: new Date().toISOString()
+                }));
+
+                console.log(`✅ Successfully indexed service: ${url} (${serviceData.layers.length} layers processed)`);
+                message.ack();
+
+            } catch (error) {
+                console.error(`❌ Failed to process message:`, error);
+                message.retry();
+            }
+        }
+    }
+};
+
+async function processArcGISService(serviceUrl) {
+    try {
+        console.log(`📋 Fetching service metadata for: ${serviceUrl}`);
+
+        // Ensure the URL ends with the service endpoint
+        let baseUrl = serviceUrl;
+        if (!baseUrl.endsWith('?f=json')) {
+            baseUrl = baseUrl.replace(/\/$/, '') + '?f=json';
+        }
+
+        // Fetch service metadata
+        const response = await fetch(baseUrl);
+        if (!response.ok) {
+            throw new Error(`Failed to fetch service metadata: ${response.status}`);
+        }
+
+        const serviceInfo = await response.json();
+
+        if (serviceInfo.error) {
+            throw new Error(`ArcGIS service error: ${serviceInfo.error.message}`);
+        }
+
+        console.log(`📊 Service "${serviceInfo.mapName || serviceInfo.serviceName || 'Unnamed'}" found with ${(serviceInfo.layers || []).length} layers and ${(serviceInfo.tables || []).length} tables`);
+
+        // Extract basic service information
+        const processedService = {
+            url: serviceUrl,
+            name: serviceInfo.mapName || serviceInfo.serviceName || 'Unnamed Service',
+            description: serviceInfo.serviceDescription || serviceInfo.description || '',
+            spatialReference: serviceInfo.spatialReference,
+            initialExtent: serviceInfo.initialExtent,
+            fullExtent: serviceInfo.fullExtent,
+            serviceType: serviceInfo.serviceType || 'Unknown',
+            capabilities: serviceInfo.capabilities,
+            layers: []
+        };
+
+        let processedCount = 0;
+        const totalItems = (serviceInfo.layers || []).length + (serviceInfo.tables || []).length;
+
+        // Process layers if they exist
+        if (serviceInfo.layers && Array.isArray(serviceInfo.layers)) {
+            console.log(`🔄 Processing ${serviceInfo.layers.length} layers...`);
+            for (const layer of serviceInfo.layers) {
+                const layerInfo = await processLayer(serviceUrl, layer);
+                processedService.layers.push(layerInfo);
+                processedCount++;
+                console.log(`  ├─ Layer ${layer.id}: "${layer.name}" (${processedCount}/${totalItems})`);
+            }
+        }
+
+        // Process tables if they exist
+        if (serviceInfo.tables && Array.isArray(serviceInfo.tables)) {
+            console.log(`🔄 Processing ${serviceInfo.tables.length} tables...`);
+            for (const table of serviceInfo.tables) {
+                const tableInfo = await processLayer(serviceUrl, table, true);
+                processedService.layers.push(tableInfo);
+                processedCount++;
+                console.log(`  ├─ Table ${table.id}: "${table.name}" (${processedCount}/${totalItems})`);
+            }
+        }
+
+        console.log(`🎉 Service processing complete! Indexed ${processedCount} items total`);
+        return processedService;
+
+    } catch (error) {
+        console.error(`💥 Error processing ArcGIS service ${serviceUrl}:`, error);
+        throw error;
+    }
+}
+
+async function processLayer(serviceUrl, layerDef, isTable = false) {
+    try {
+        const layerId = layerDef.id;
+        const layerUrl = `${serviceUrl.replace(/\/$/, '')}/${layerId}?f=json`;
+
+        // Fetch detailed layer information
+        const response = await fetch(layerUrl);
+        let detailedInfo = {};
+
+        if (response.ok) {
+            detailedInfo = await response.json();
+        }
+
+        return {
+            id: layerId,
+            name: layerDef.name || detailedInfo.name || `${isTable ? 'Table' : 'Layer'} ${layerId}`,
+            type: isTable ? 'table' : 'layer',
+            parentLayerId: layerDef.parentLayerId,
+            defaultVisibility: layerDef.defaultVisibility,
+            subLayerIds: layerDef.subLayerIds,
+            minScale: layerDef.minScale || detailedInfo.minScale,
+            maxScale: layerDef.maxScale || detailedInfo.maxScale,
+            geometryType: detailedInfo.geometryType,
+            description: detailedInfo.description || '',
+            fields: detailedInfo.fields ? detailedInfo.fields.map(field => ({
+                name: field.name,
+                type: field.type,
+                alias: field.alias,
+                length: field.length
+            })) : [],
+            extent: detailedInfo.extent,
+            capabilities: detailedInfo.capabilities,
+            drawingInfo: detailedInfo.drawingInfo
+        };
+    } catch (error) {
+        console.error(`Error processing layer ${layerDef.id}:`, error);
+
+        // Return basic info even if detailed fetch fails
+        return {
+            id: layerDef.id,
+            name: layerDef.name || `${isTable ? 'Table' : 'Layer'} ${layerDef.id}`,
+            type: isTable ? 'table' : 'layer',
+            parentLayerId: layerDef.parentLayerId,
+            defaultVisibility: layerDef.defaultVisibility,
+            subLayerIds: layerDef.subLayerIds,
+            minScale: layerDef.minScale,
+            maxScale: layerDef.maxScale,
+            error: 'Failed to fetch detailed information'
+        };
+    }
+}

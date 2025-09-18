@@ -1,0 +1,27 @@
+{
+  "name": "cloudflare-esri-indexer",
+  "version": "1.0.0",
+  "main": "src/index.js",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "keywords": [
+    "cloudflare",
+    "workers",
+    "hono",
+    "arcgis",
+    "esri"
+  ],
+  "author": "",
+  "license": "ISC",
+  "description": "ArcGIS REST service indexer using Cloudflare Workers and Hono",
+  "dependencies": {
+    "hono": "^4.5.8"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^4.20240903.0",
+    "wrangler": "^3.75.0"
+  }
+}
