@@ -131,9 +131,9 @@ app.post('/api/submit', async (c) => {
             return c.json({ error: 'Invalid URL provided' }, 400);
         }
 
-        // Validate that it's an ArcGIS REST service URL
-        if (!url.includes('rest/services')) {
-            return c.json({ error: 'URL must be an ArcGIS REST service URL' }, 400);
+        // Validate that it's an ArcGIS REST service URL (catalog or individual service)
+        if (!url.includes('/rest/services')) {
+            return c.json({ error: 'URL must be an ArcGIS REST services URL' }, 400);
         }
 
         // Add to processing queue
@@ -142,9 +142,9 @@ app.post('/api/submit', async (c) => {
             submittedAt: new Date().toISOString()
         });
 
-        return c.json({ message: 'Service submitted for indexing', url });
+        return c.json({ message: 'URL submitted for indexing', url });
     } catch (error) {
-        return c.json({ error: 'Failed to submit service' }, 500);
+        return c.json({ error: 'Failed to submit URL' }, 500);
     }
 });
 
@@ -210,20 +210,27 @@ export default {
         for (const message of batch.messages) {
             try {
                 const { url, submittedAt } = message.body;
-                console.log(`🚀 Starting to process ArcGIS service: ${url}`);
+                console.log(`🚀 Starting to process ArcGIS URL: ${url}`);
 
-                // Process the ArcGIS service
-                const serviceData = await processArcGISService(url);
+                // Determine if this is a catalog URL or individual service URL
+                if (isCatalogUrl(url)) {
+                    // Process catalog (can contain folders and services)
+                    await processCatalog(url, env);
+                } else {
+                    // Process individual service
+                    const serviceData = await processArcGISService(url);
 
-                // Store in KV with URL hash as key
-                const serviceKey = btoa(url).replace(/[^a-zA-Z0-9]/g, '');
-                await env.INDEXED_SERVICES.put(serviceKey, JSON.stringify({
-                    ...serviceData,
-                    submittedAt,
-                    indexedAt: new Date().toISOString()
-                }));
+                    // Store in KV with URL hash as key
+                    const serviceKey = btoa(url).replace(/[^a-zA-Z0-9]/g, '');
+                    await env.INDEXED_SERVICES.put(serviceKey, JSON.stringify({
+                        ...serviceData,
+                        submittedAt,
+                        indexedAt: new Date().toISOString()
+                    }));
 
-                console.log(`✅ Successfully indexed service: ${url} (${serviceData.layers.length} layers processed)`);
+                    console.log(`✅ Successfully indexed service: ${url} (${serviceData.layers.length} layers processed)`);
+                }
+
                 message.ack();
 
             } catch (error) {
@@ -245,6 +252,7 @@ async function processArcGISService(serviceUrl) {
         }
 
         // Fetch service metadata
+        console.log(`🌐 Fetching metadata from: ${baseUrl}`);
         const response = await fetch(baseUrl);
         if (!response.ok) {
             throw new Error(`Failed to fetch service metadata: ${response.status}`);
@@ -255,8 +263,6 @@ async function processArcGISService(serviceUrl) {
         if (serviceInfo.error) {
             throw new Error(`ArcGIS service error: ${serviceInfo.error.message}`);
         }
-
-        console.log(`📊 Service "${serviceInfo.mapName || serviceInfo.serviceName || 'Unnamed'}" found with ${(serviceInfo.layers || []).length} layers and ${(serviceInfo.tables || []).length} tables`);
 
         // Extract basic service information
         const processedService = {
@@ -356,4 +362,121 @@ async function processLayer(serviceUrl, layerDef, isTable = false) {
             error: 'Failed to fetch detailed information'
         };
     }
+}
+
+// Helper function to determine if URL is a catalog or individual service
+function isCatalogUrl(url) {
+    // If URL ends with /rest/services or /rest/services/ it's a catalog root
+    // If URL contains a folder path like /rest/services/FolderName it's also a catalog
+    // If URL contains a service name with service type (e.g., MapServer, FeatureServer), it's an individual service
+
+    const restServicesMatch = url.match(/\/rest\/services(\/[^\/]*)*\/?$/);
+    if (!restServicesMatch) return false;
+
+    const pathAfterServices = restServicesMatch[1];
+    if (!pathAfterServices || pathAfterServices === '/') {
+        return true; // Root catalog
+    }
+
+    // Check if it ends with a service type
+    const serviceTypes = ['MapServer', 'FeatureServer', 'ImageServer', 'GeocodeServer', 'NetworkServer', 'GlobeServer', 'GPServer'];
+    const hasServiceType = serviceTypes.some(type => url.includes(`/${type}`));
+
+    return !hasServiceType; // If no service type, it's likely a folder/catalog
+}
+
+// Process ArcGIS catalog (folders and services)
+async function processCatalog(catalogUrl, env) {
+    try {
+        console.log(`📂 Processing catalog: ${catalogUrl}`);
+
+        // Ensure the URL ends with the catalog endpoint
+        let baseUrl = catalogUrl;
+        if (!baseUrl.endsWith('?f=json')) {
+            baseUrl = baseUrl.replace(/\/$/, '') + '?f=json';
+        }
+
+        // Fetch catalog metadata
+        const response = await fetch(baseUrl);
+        if (!response.ok) {
+            throw new Error(`Failed to fetch catalog: ${response.status}`);
+        }
+
+        const catalogInfo = await response.json();
+
+        if (catalogInfo.error) {
+            throw new Error(`ArcGIS catalog error: ${catalogInfo.error.message}`);
+        }
+
+        let totalServices = 0;
+        let totalFolders = 0;
+
+        // Process services in this catalog level
+        if (catalogInfo.services && Array.isArray(catalogInfo.services)) {
+            totalServices = catalogInfo.services.length;
+            console.log(`📋 Found ${totalServices} services in catalog`);
+
+            for (const service of catalogInfo.services) {
+                const serviceUrl = buildServiceUrl(catalogUrl, service.name, service.type);
+                console.log(`  ├─ Processing service: ${service.name} (${service.type})`);
+
+                try {
+                    const serviceData = await processArcGISService(serviceUrl);
+
+                    // Store in KV with URL hash as key
+                    const serviceKey = btoa(serviceUrl).replace(/[^a-zA-Z0-9]/g, '');
+                    await env.INDEXED_SERVICES.put(serviceKey, JSON.stringify({
+                        ...serviceData,
+                        indexedAt: new Date().toISOString()
+                    }));
+
+                    console.log(`    ✅ Indexed service: ${service.name} (${serviceData.layers.length} layers)`);
+                } catch (serviceError) {
+                    console.error(`    ❌ Failed to process service ${service.name}:`, serviceError);
+                }
+            }
+        }
+
+        // Recursively process folders
+        if (catalogInfo.folders && Array.isArray(catalogInfo.folders)) {
+            totalFolders = catalogInfo.folders.length;
+            console.log(`📁 Found ${totalFolders} folders in catalog`);
+
+            for (const folder of catalogInfo.folders) {
+                const folderUrl = buildFolderUrl(catalogUrl, folder);
+                console.log(`  ├─ Recursively processing folder: ${folder}`);
+
+                try {
+                    await processCatalog(folderUrl, env);
+                } catch (folderError) {
+                    console.error(`    ❌ Failed to process folder ${folder}:`, folderError);
+                }
+            }
+        }
+
+        console.log(`🎉 Catalog processing complete! Found ${totalServices} services and ${totalFolders} folders`);
+
+    } catch (error) {
+        console.error(`💥 Error processing catalog ${catalogUrl}:`, error);
+        throw error;
+    }
+}
+
+// Build service URL from catalog and service info
+function buildServiceUrl(catalogUrl, serviceName, serviceType) {
+    const baseUrl = catalogUrl.replace(/\?f=json$/, '').replace(/\/$/, '');
+
+    // The serviceName from ArcGIS catalog might include the folder path
+    // e.g., "Geoprocessing/MailingLabels" when we're already in the Geoprocessing folder
+    // We need to extract just the service name part
+    const serviceNameParts = serviceName.split('/');
+    const actualServiceName = serviceNameParts[serviceNameParts.length - 1];
+
+    return `${baseUrl}/${actualServiceName}/${serviceType}`;
+}
+
+// Build folder URL from catalog and folder name
+function buildFolderUrl(catalogUrl, folderName) {
+    const baseUrl = catalogUrl.replace(/\?f=json$/, '').replace(/\/$/, '');
+    return `${baseUrl}/${folderName}`;
 }
