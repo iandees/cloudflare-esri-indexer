@@ -630,7 +630,7 @@ function isCatalogUrl(url) {
     return !hasServiceType; // If no service type, it's likely a folder/catalog
 }
 
-// Process ArcGIS catalog (folders and services)
+// Process ArcGIS catalog (folders and services) with batched operations
 async function processCatalog(catalogUrl, env, parentProgressKey = null) {
     try {
         console.log(`📂 Processing catalog: ${catalogUrl}`);
@@ -660,26 +660,52 @@ async function processCatalog(catalogUrl, env, parentProgressKey = null) {
         let totalFolders = 0;
         let servicesIndexed = 0;
 
+        // Batch storage for services and index updates
+        const serviceBatch = [];
+        const indexUpdateBatch = [];
+
         // Process services in this catalog
         if (catalogInfo.services && Array.isArray(catalogInfo.services)) {
             totalServices = catalogInfo.services.length;
             console.log(`📋 Found ${totalServices} services in catalog`);
+
             for (const service of catalogInfo.services) {
                 const serviceUrl = buildServiceUrl(catalogUrl, service.name, service.type);
                 try {
                     const serviceData = await processArcGISService(serviceUrl);
-                    // Store in KV with URL hash as key
                     const serviceKey = btoa(serviceUrl).replace(/[^a-zA-Z0-9]/g, '');
-                    await env.INDEXED_SERVICES.put(serviceKey, JSON.stringify({
-                        ...serviceData,
-                        indexedAt: new Date().toISOString()
-                    }));
 
-                    // Update search indices
-                    await updateSearchIndices(env, serviceKey, serviceData);
+                    // Add to batch instead of writing immediately
+                    serviceBatch.push({
+                        key: serviceKey,
+                        value: JSON.stringify({
+                            ...serviceData,
+                            indexedAt: new Date().toISOString()
+                        })
+                    });
 
+                    indexUpdateBatch.push({ serviceKey, serviceData });
                     servicesIndexed++;
-                    // Update parent progress tracker with count
+
+                } catch (serviceError) {
+                    console.error(`❌ Failed to process service ${serviceUrl}:`, serviceError);
+                    // Note: Not adding failed services to progress tracker in batch mode to reduce KV calls
+                }
+
+                // Process batches when they get large (every 50 services)
+                if (serviceBatch.length >= 50) {
+                    console.log(`📦 Writing batch of ${serviceBatch.length} services`);
+
+                    // Write service data in parallel
+                    const serviceWrites = serviceBatch.map(item =>
+                        env.INDEXED_SERVICES.put(item.key, item.value)
+                    );
+                    await Promise.all(serviceWrites);
+
+                    // Update search indices in batch
+                    await updateSearchIndicesBatch(env, indexUpdateBatch);
+
+                    // Update progress less frequently
                     if (parentProgressKey) {
                         await env.PROGRESS_TRACKER.put(parentProgressKey, JSON.stringify({
                             url: catalogUrl,
@@ -688,18 +714,22 @@ async function processCatalog(catalogUrl, env, parentProgressKey = null) {
                             servicesIndexed: servicesIndexed
                         }));
                     }
-                } catch (serviceError) {
-                    console.error(`❌ Failed to process service ${serviceUrl}:`, serviceError);
-                    // Optionally update progress for this service
-                    const serviceKey = btoa(serviceUrl).replace(/[^a-zA-Z0-9]/g, '');
-                    await env.PROGRESS_TRACKER.put(serviceKey, JSON.stringify({
-                        url: serviceUrl,
-                        state: 'failed',
-                        processedAt: new Date().toISOString(),
-                        error: serviceError.message || String(serviceError),
-                        servicesIndexed
-                    }));
+
+                    // Clear batches
+                    serviceBatch.length = 0;
+                    indexUpdateBatch.length = 0;
                 }
+            }
+
+            // Process remaining services in final batch
+            if (serviceBatch.length > 0) {
+                console.log(`📦 Writing final batch of ${serviceBatch.length} services`);
+
+                const serviceWrites = serviceBatch.map(item =>
+                    env.INDEXED_SERVICES.put(item.key, item.value)
+                );
+                await Promise.all(serviceWrites);
+                await updateSearchIndicesBatch(env, indexUpdateBatch);
             }
         }
 
@@ -755,81 +785,95 @@ function buildServiceUrl(catalogUrl, serviceName, serviceType) {
 
 // Helper function to update search indices when a service is indexed
 async function updateSearchIndices(env, serviceKey, serviceData) {
+    await updateSearchIndicesBatch(env, [{ serviceKey, serviceData }]);
+}
+
+// Helper function to update search indices when services are indexed (batched version)
+async function updateSearchIndicesBatch(env, updates) {
     try {
-        // Update search index
-        const searchIndex = await env.INDEXED_SERVICES.get('__search_index__', 'json') || {};
+        if (updates.length === 0) return;
 
-        // Extract searchable terms from service data
-        const searchTerms = new Set();
+        // Batch read all indices at once
+        const [searchIndex, typeIndex, metadata, servers] = await Promise.all([
+            env.INDEXED_SERVICES.get('__search_index__', 'json'),
+            env.INDEXED_SERVICES.get('__type_index__', 'json'),
+            env.INDEXED_SERVICES.get('__metadata__', 'json'),
+            env.INDEXED_SERVICES.get('__servers__', 'json')
+        ]);
 
-        // Add service name terms
-        if (serviceData.name) {
-            const nameWords = serviceData.name.toLowerCase().split(/\s+/).filter(word => word.length > 2);
-            nameWords.forEach(word => searchTerms.add(word));
-        }
+        const currentSearchIndex = searchIndex || {};
+        const currentTypeIndex = typeIndex || {};
+        const currentMetadata = metadata || { totalServers: 0, totalServices: 0 };
+        const currentServers = new Set(servers || []);
 
-        // Add service identifier terms
-        if (serviceData.serviceIdentifier) {
-            const identifierWords = serviceData.serviceIdentifier.toLowerCase().split(/[\s\/]+/).filter(word => word.length > 2);
-            identifierWords.forEach(word => searchTerms.add(word));
-        }
+        // Process all updates
+        for (const { serviceKey, serviceData } of updates) {
+            // Extract searchable terms from service data
+            const searchTerms = new Set();
 
-        // Add layer name terms
-        if (serviceData.layers) {
-            for (const layer of serviceData.layers) {
-                if (layer.name) {
-                    const layerWords = layer.name.toLowerCase().split(/\s+/).filter(word => word.length > 2);
-                    layerWords.forEach(word => searchTerms.add(word));
+            // Add service name terms
+            if (serviceData.name) {
+                const nameWords = serviceData.name.toLowerCase().split(/\s+/).filter(word => word.length > 2);
+                nameWords.forEach(word => searchTerms.add(word));
+            }
+
+            // Add service identifier terms
+            if (serviceData.serviceIdentifier) {
+                const identifierWords = serviceData.serviceIdentifier.toLowerCase().split(/[\s\/]+/).filter(word => word.length > 2);
+                identifierWords.forEach(word => searchTerms.add(word));
+            }
+
+            // Add layer name terms
+            if (serviceData.layers) {
+                for (const layer of serviceData.layers) {
+                    if (layer.name) {
+                        const layerWords = layer.name.toLowerCase().split(/\s+/).filter(word => word.length > 2);
+                        layerWords.forEach(word => searchTerms.add(word));
+                    }
                 }
             }
+
+            // Update search index with all terms
+            for (const term of searchTerms) {
+                if (!currentSearchIndex[term]) {
+                    currentSearchIndex[term] = [];
+                }
+                if (!currentSearchIndex[term].includes(serviceKey)) {
+                    currentSearchIndex[term].push(serviceKey);
+                }
+            }
+
+            // Update type index
+            if (serviceData.serviceType) {
+                const serviceType = serviceData.serviceType.toLowerCase();
+                if (!currentTypeIndex[serviceType]) {
+                    currentTypeIndex[serviceType] = [];
+                }
+                if (!currentTypeIndex[serviceType].includes(serviceKey)) {
+                    currentTypeIndex[serviceType].push(serviceKey);
+                }
+            }
+
+            // Update metadata counters
+            currentMetadata.totalServices = (currentMetadata.totalServices || 0) + 1;
+
+            // Count unique servers
+            const hostname = new URL(serviceData.url).hostname;
+            if (!currentServers.has(hostname)) {
+                currentServers.add(hostname);
+                currentMetadata.totalServers = currentServers.size;
+            }
         }
 
-        // Update the search index with all terms
-        for (const term of searchTerms) {
-            if (!searchIndex[term]) {
-                searchIndex[term] = [];
-            }
-            if (!searchIndex[term].includes(serviceKey)) {
-                searchIndex[term].push(serviceKey);
-            }
-        }
+        // Batch write all indices at once
+        await Promise.all([
+            env.INDEXED_SERVICES.put('__search_index__', JSON.stringify(currentSearchIndex)),
+            env.INDEXED_SERVICES.put('__type_index__', JSON.stringify(currentTypeIndex)),
+            env.INDEXED_SERVICES.put('__metadata__', JSON.stringify(currentMetadata)),
+            env.INDEXED_SERVICES.put('__servers__', JSON.stringify([...currentServers]))
+        ]);
 
-        // Save updated search index
-        await env.INDEXED_SERVICES.put('__search_index__', JSON.stringify(searchIndex));
-
-        // Update type index
-        const typeIndex = await env.INDEXED_SERVICES.get('__type_index__', 'json') || {};
-        if (serviceData.serviceType) {
-            const serviceType = serviceData.serviceType.toLowerCase();
-            if (!typeIndex[serviceType]) {
-                typeIndex[serviceType] = [];
-            }
-            if (!typeIndex[serviceType].includes(serviceKey)) {
-                typeIndex[serviceType].push(serviceKey);
-            }
-        }
-
-        // Save updated type index
-        await env.INDEXED_SERVICES.put('__type_index__', JSON.stringify(typeIndex));
-
-        // Update metadata counters
-        const metadata = await env.INDEXED_SERVICES.get('__metadata__', 'json') || { totalServers: 0, totalServices: 0 };
-        metadata.totalServices = (metadata.totalServices || 0) + 1;
-
-        // Count unique servers by extracting hostname from service URLs
-        const hostname = new URL(serviceData.url).hostname;
-        const servers = await env.INDEXED_SERVICES.get('__servers__', 'json') || new Set();
-        const serverSet = new Set(servers);
-        if (!serverSet.has(hostname)) {
-            serverSet.add(hostname);
-            metadata.totalServers = serverSet.size;
-            await env.INDEXED_SERVICES.put('__servers__', JSON.stringify([...serverSet]));
-        }
-
-        // Save updated metadata
-        await env.INDEXED_SERVICES.put('__metadata__', JSON.stringify(metadata));
-
-        console.log(`📑 Updated search indices for service: ${serviceData.name || serviceData.url}`);
+        console.log(`📑 Updated search indices for ${updates.length} services`);
     } catch (error) {
         console.error('Error updating search indices:', error);
         // Don't throw - search index update failure shouldn't stop service indexing
