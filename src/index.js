@@ -241,19 +241,19 @@ app.post('/api/submit', async (c) => {
             return c.json({ error: 'URL must be an ArcGIS REST services URL' }, 400);
         }
 
-        // Add to processing queue
-        await c.env.ARCGIS_QUEUE.send({
-            url,
-            submittedAt: new Date().toISOString()
-        });
-
-        // Add to progress tracker KV
+        // Add to progress tracker KV FIRST
         const progressKey = btoa(url).replace(/[^a-zA-Z0-9]/g, '');
         await c.env.PROGRESS_TRACKER.put(progressKey, JSON.stringify({
             url,
             state: 'processing',
             submittedAt: new Date().toISOString()
         }));
+
+        // THEN add to processing queue
+        await c.env.ARCGIS_QUEUE.send({
+            url,
+            submittedAt: new Date().toISOString()
+        });
 
         return c.json({ message: 'URL submitted for indexing', url });
     } catch (error) {
@@ -381,11 +381,36 @@ app.get('/api/progress', async (c) => {
 app.get('/add-more', async (c) => {
     // Read server stats summary from KV (single request)
     const serverStats = await c.env.INDEXED_SERVICES.get('__server_stats__', 'json') || {};
-    // Build HTML table
-    let tableRows = Object.entries(serverStats).map(([baseUrl, stats]) =>
-        '<tr><td><a href="' + baseUrl + '" target="_blank">' + baseUrl + '</a></td><td>' + stats.count + '</td><td>' + (stats.lastIndexed ? new Date(stats.lastIndexed).toLocaleString() : '') + '</td></tr>'
-    ).join('');
-    const statsTable = '<table border="1" cellpadding="6" style="margin-top:24px;"><thead><tr><th>Server URL</th><th>Service Count</th><th>Last Indexed</th></tr></thead><tbody>' + tableRows + '</tbody></table>';
+    // List all progress tracker keys (queued servers)
+    let queuedServers = [];
+    if (c.env.PROGRESS_TRACKER.list) {
+        // Cloudflare KV supports .list()
+        const allProgress = await c.env.PROGRESS_TRACKER.list();
+        for (const item of allProgress.keys) {
+            const progress = await c.env.PROGRESS_TRACKER.get(item.name, 'json');
+            if (progress && progress.state === 'processing') {
+                queuedServers.push(progress.url);
+            }
+        }
+    }
+    // Build queued servers table
+    let queuedTable = '';
+    if (queuedServers.length > 0) {
+        queuedTable = '<table border="1" cellpadding="6" style="margin-top:24px;"><thead><tr><th>Server URL</th><th>Status</th></tr></thead><tbody>' +
+            queuedServers.map(url => '<tr><td><a href="' + url + '" target="_blank">' + url + '</a></td><td>Queued</td></tr>').join('') +
+            '</tbody></table>';
+    } else {
+        queuedTable = '<p>No servers are currently queued for indexing.</p>';
+    }
+    // Build indexed/failed servers table
+    let tableRows = Object.entries(serverStats).map(([baseUrl, stats]) => {
+        if (stats.status === 'error') {
+            return '<tr><td><a href="' + baseUrl + '" target="_blank">' + baseUrl + '</a></td><td style="color:#721c24;">Error: ' + stats.error + '</td><td>' + (stats.lastAttempted ? new Date(stats.lastAttempted).toLocaleString() : '') + '</td></tr>';
+        } else {
+            return '<tr><td><a href="' + baseUrl + '" target="_blank">' + baseUrl + '</a></td><td>' + stats.count + '</td><td>' + (stats.lastIndexed ? new Date(stats.lastIndexed).toLocaleString() : '') + '</td></tr>';
+        }
+    }).join('');
+    const statsTable = '<table border="1" cellpadding="6" style="margin-top:24px;"><thead><tr><th>Server URL</th><th>Service Count / Error</th><th>Last Indexed / Attempted</th></tr></thead><tbody>' + tableRows + '</tbody></table>';
     return c.html(`
         <!DOCTYPE html>
         <html lang="en">
@@ -418,7 +443,9 @@ app.get('/add-more', async (c) => {
             </div>
             <button onclick="submitServices()">Submit for Indexing</button>
             <div id="status" class="status"></div>
-            <h2 style="margin-top:32px;">Indexed Servers</h2>
+            <h2 style="margin-top:32px;">Queued Servers</h2>
+            ${queuedTable}
+            <h2 style="margin-top:32px;">Indexed & Failed Servers</h2>
             ${statsTable}
             <script>
                 async function submitServices() {
