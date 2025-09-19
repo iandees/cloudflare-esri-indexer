@@ -381,28 +381,40 @@ app.get('/api/progress', async (c) => {
 app.get('/add-more', async (c) => {
     // Read server stats summary from KV (single request)
     const serverStats = await c.env.INDEXED_SERVICES.get('__server_stats__', 'json') || {};
-    // List all progress tracker keys (queued servers)
-    let queuedServers = [];
+    // List all progress tracker keys (all submitted servers)
+    let allServers = [];
     if (c.env.PROGRESS_TRACKER.list) {
         // Cloudflare KV supports .list()
         const allProgress = await c.env.PROGRESS_TRACKER.list();
         for (const item of allProgress.keys) {
             const progress = await c.env.PROGRESS_TRACKER.get(item.name, 'json');
-            if (progress && progress.state === 'processing') {
-                queuedServers.push(progress.url);
+            if (progress && progress.url) {
+                let status = '';
+                let errorMsg = '';
+                if (progress.state === 'processing') {
+                    status = 'Queued';
+                } else if (progress.state === 'processed') {
+                    status = 'Completed';
+                } else if (progress.state === 'failed') {
+                    status = 'Error';
+                    errorMsg = progress.error ? ' (' + progress.error + ')' : '';
+                } else {
+                    status = progress.state || 'Unknown';
+                }
+                allServers.push({ url: progress.url, status, errorMsg });
             }
         }
     }
-    // Build queued servers table
-    let queuedTable = '';
-    if (queuedServers.length > 0) {
-        queuedTable = '<table border="1" cellpadding="6" style="margin-top:24px;"><thead><tr><th>Server URL</th><th>Status</th></tr></thead><tbody>' +
-            queuedServers.map(url => '<tr><td><a href="' + url + '" target="_blank">' + url + '</a></td><td>Queued</td></tr>').join('') +
+    // Build all servers table
+    let allServersTable = '';
+    if (allServers.length > 0) {
+        allServersTable = '<table border="1" cellpadding="6" style="margin-top:24px;"><thead><tr><th>Server URL</th><th>Status</th></tr></thead><tbody>' +
+            allServers.map(s => '<tr><td><a href="' + s.url + '" target="_blank">' + s.url + '</a></td><td>' + s.status + (s.errorMsg ? '<span style="color:#721c24;">' + s.errorMsg + '</span>' : '') + '</td></tr>').join('') +
             '</tbody></table>';
     } else {
-        queuedTable = '<p>No servers are currently queued for indexing.</p>';
+        allServersTable = '<p>No servers have been submitted yet.</p>';
     }
-    // Build indexed/failed servers table
+    // Build indexed/failed servers table (unchanged)
     let tableRows = Object.entries(serverStats).map(([baseUrl, stats]) => {
         if (stats.status === 'error') {
             return '<tr><td><a href="' + baseUrl + '" target="_blank">' + baseUrl + '</a></td><td style="color:#721c24;">Error: ' + stats.error + '</td><td>' + (stats.lastAttempted ? new Date(stats.lastAttempted).toLocaleString() : '') + '</td></tr>';
@@ -443,8 +455,8 @@ app.get('/add-more', async (c) => {
             </div>
             <button onclick="submitServices()">Submit for Indexing</button>
             <div id="status" class="status"></div>
-            <h2 style="margin-top:32px;">Queued Servers</h2>
-            ${queuedTable}
+            <h2 style="margin-top:32px;">All Submitted Servers</h2>
+            ${allServersTable}
             <h2 style="margin-top:32px;">Indexed & Failed Servers</h2>
             ${statsTable}
             <script>
