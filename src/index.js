@@ -213,19 +213,14 @@ const indexHTML = `
 
 // Main page route
 app.get('/', async (c) => {
-    // Count total servers processed and total services indexed
+    // Get cached counts from metadata instead of listing all keys
     let totalServers = 0;
     let totalServices = 0;
     try {
-        // List all keys in the INDEXED_SERVICES KV
-        const { keys } = await c.env.INDEXED_SERVICES.list();
-        totalServers = keys.length;
-        // For each server, count layers (services)
-        for (const key of keys) {
-            const serviceData = await c.env.INDEXED_SERVICES.get(key.name, 'json');
-            if (serviceData && Array.isArray(serviceData.layers)) {
-                totalServices += serviceData.layers.length;
-            }
+        const metadata = await c.env.INDEXED_SERVICES.get('__metadata__', 'json');
+        if (metadata) {
+            totalServers = metadata.totalServers || 0;
+            totalServices = metadata.totalServices || 0;
         }
     } catch (err) {
         // If error, just show 0
@@ -287,50 +282,64 @@ app.get('/api/search', async (c) => {
             return c.json([]);
         }
 
-        // List all keys in the KV store
-        const { keys } = await c.env.INDEXED_SERVICES.list();
         const results = [];
 
-        // Search through indexed services
-        for (const key of keys) {
-            const serviceData = await c.env.INDEXED_SERVICES.get(key.name, 'json');
-            if (serviceData) {
-                const lowerQuery = query ? query.toLowerCase() : '';
-                const serviceName = serviceData.name ? serviceData.name.toLowerCase() : '';
-                const serviceIdentifier = serviceData.serviceIdentifier ? serviceData.serviceIdentifier.toLowerCase() : '';
-                const serviceType = serviceData.serviceType ? serviceData.serviceType.toLowerCase() : '';
-                const matchingLayers = [];
+        // If we have a query, search the search index
+        if (query) {
+            const searchIndex = await c.env.INDEXED_SERVICES.get('__search_index__', 'json');
+            if (searchIndex) {
+                const lowerQuery = query.toLowerCase();
+                const queryWords = lowerQuery.split(/\s+/).filter(word => word.length > 0);
 
-                // Check if service name matches
-                let serviceMatches = lowerQuery ? serviceName.includes(lowerQuery) : false;
-                // Check if service identifier matches
-                let identifierMatches = lowerQuery ? serviceIdentifier.includes(lowerQuery) : false;
-                // Check each layer for matches
-                if (serviceData.layers) {
-                    for (const layer of serviceData.layers) {
-                        const layerName = layer.name ? layer.name.toLowerCase() : '';
-                        if (lowerQuery && layerName.includes(lowerQuery)) {
-                            matchingLayers.push(layer.name);
+                // Search through the index
+                for (const [term, serviceKeys] of Object.entries(searchIndex)) {
+                    const termMatches = queryWords.some(word => term.includes(word) || word.includes(term));
+                    if (termMatches) {
+                        for (const serviceKey of serviceKeys) {
+                            // Fetch service data
+                            const serviceData = await c.env.INDEXED_SERVICES.get(serviceKey, 'json');
+                            if (serviceData) {
+                                // Apply type filter if provided
+                                if (typeFilter && !typeFilter.includes(serviceData.serviceType?.toLowerCase())) {
+                                    continue;
+                                }
+
+                                // Check if already in results
+                                if (results.find(r => r.url === serviceData.url)) {
+                                    continue;
+                                }
+
+                                // Find matching layers for this query
+                                const matchingLayers = [];
+                                const serviceName = serviceData.name ? serviceData.name.toLowerCase() : '';
+                                const serviceIdentifier = serviceData.serviceIdentifier ? serviceData.serviceIdentifier.toLowerCase() : '';
+
+                                let serviceMatches = queryWords.some(word => serviceName.includes(word));
+                                let identifierMatches = queryWords.some(word => serviceIdentifier.includes(word));
+
+                                if (serviceData.layers) {
+                                    for (const layer of serviceData.layers) {
+                                        const layerName = layer.name ? layer.name.toLowerCase() : '';
+                                        if (queryWords.some(word => layerName.includes(word))) {
+                                            matchingLayers.push(layer.name);
+                                        }
+                                    }
+                                }
+
+                                results.push({
+                                    url: serviceData.url,
+                                    name: serviceData.name,
+                                    serviceIdentifier: serviceData.serviceIdentifier,
+                                    layerCount: serviceData.layers ? serviceData.layers.length : 0,
+                                    indexedAt: serviceData.indexedAt,
+                                    matchingLayers: matchingLayers,
+                                    serviceNameMatch: serviceMatches,
+                                    identifierMatch: identifierMatches,
+                                    serviceType: serviceData.serviceType
+                                });
+                            }
                         }
                     }
-                }
-                // Filter by service type if provided
-                if (typeFilter && !typeFilter.includes(serviceType)) {
-                    continue;
-                }
-                // Include service if any match or if only filtering by type
-                if ((lowerQuery && (serviceMatches || identifierMatches || matchingLayers.length > 0)) || (!lowerQuery && typeFilter)) {
-                    results.push({
-                        url: serviceData.url,
-                        name: serviceData.name,
-                        serviceIdentifier: serviceData.serviceIdentifier,
-                        layerCount: serviceData.layers ? serviceData.layers.length : 0,
-                        indexedAt: serviceData.indexedAt,
-                        matchingLayers: matchingLayers,
-                        serviceNameMatch: serviceMatches,
-                        identifierMatch: identifierMatches,
-                        serviceType: serviceData.serviceType
-                    });
                 }
             }
         }
@@ -404,6 +413,10 @@ export default {
                         submittedAt,
                         indexedAt: new Date().toISOString()
                     }));
+
+                    // Update search indices
+                    await updateSearchIndices(env, serviceKey, serviceData);
+
                     console.log(`✅ Successfully indexed service: ${url} (${serviceData.layers.length} layers processed)`);
                 }
                 // Update progress tracker KV
@@ -661,6 +674,10 @@ async function processCatalog(catalogUrl, env, parentProgressKey = null) {
                         ...serviceData,
                         indexedAt: new Date().toISOString()
                     }));
+
+                    // Update search indices
+                    await updateSearchIndices(env, serviceKey, serviceData);
+
                     servicesIndexed++;
                     // Update parent progress tracker with count
                     if (parentProgressKey) {
@@ -734,4 +751,87 @@ function buildServiceUrl(catalogUrl, serviceName, serviceType) {
     const rootUrl = match ? match[1] : catalogUrl.replace(/\/?$/, '');
     // Build the service URL
     return rootUrl + '/' + serviceName + (serviceType ? '/' + serviceType : '');
+}
+
+// Helper function to update search indices when a service is indexed
+async function updateSearchIndices(env, serviceKey, serviceData) {
+    try {
+        // Update search index
+        const searchIndex = await env.INDEXED_SERVICES.get('__search_index__', 'json') || {};
+
+        // Extract searchable terms from service data
+        const searchTerms = new Set();
+
+        // Add service name terms
+        if (serviceData.name) {
+            const nameWords = serviceData.name.toLowerCase().split(/\s+/).filter(word => word.length > 2);
+            nameWords.forEach(word => searchTerms.add(word));
+        }
+
+        // Add service identifier terms
+        if (serviceData.serviceIdentifier) {
+            const identifierWords = serviceData.serviceIdentifier.toLowerCase().split(/[\s\/]+/).filter(word => word.length > 2);
+            identifierWords.forEach(word => searchTerms.add(word));
+        }
+
+        // Add layer name terms
+        if (serviceData.layers) {
+            for (const layer of serviceData.layers) {
+                if (layer.name) {
+                    const layerWords = layer.name.toLowerCase().split(/\s+/).filter(word => word.length > 2);
+                    layerWords.forEach(word => searchTerms.add(word));
+                }
+            }
+        }
+
+        // Update the search index with all terms
+        for (const term of searchTerms) {
+            if (!searchIndex[term]) {
+                searchIndex[term] = [];
+            }
+            if (!searchIndex[term].includes(serviceKey)) {
+                searchIndex[term].push(serviceKey);
+            }
+        }
+
+        // Save updated search index
+        await env.INDEXED_SERVICES.put('__search_index__', JSON.stringify(searchIndex));
+
+        // Update type index
+        const typeIndex = await env.INDEXED_SERVICES.get('__type_index__', 'json') || {};
+        if (serviceData.serviceType) {
+            const serviceType = serviceData.serviceType.toLowerCase();
+            if (!typeIndex[serviceType]) {
+                typeIndex[serviceType] = [];
+            }
+            if (!typeIndex[serviceType].includes(serviceKey)) {
+                typeIndex[serviceType].push(serviceKey);
+            }
+        }
+
+        // Save updated type index
+        await env.INDEXED_SERVICES.put('__type_index__', JSON.stringify(typeIndex));
+
+        // Update metadata counters
+        const metadata = await env.INDEXED_SERVICES.get('__metadata__', 'json') || { totalServers: 0, totalServices: 0 };
+        metadata.totalServices = (metadata.totalServices || 0) + 1;
+
+        // Count unique servers by extracting hostname from service URLs
+        const hostname = new URL(serviceData.url).hostname;
+        const servers = await env.INDEXED_SERVICES.get('__servers__', 'json') || new Set();
+        const serverSet = new Set(servers);
+        if (!serverSet.has(hostname)) {
+            serverSet.add(hostname);
+            metadata.totalServers = serverSet.size;
+            await env.INDEXED_SERVICES.put('__servers__', JSON.stringify([...serverSet]));
+        }
+
+        // Save updated metadata
+        await env.INDEXED_SERVICES.put('__metadata__', JSON.stringify(metadata));
+
+        console.log(`📑 Updated search indices for service: ${serviceData.name || serviceData.url}`);
+    } catch (error) {
+        console.error('Error updating search indices:', error);
+        // Don't throw - search index update failure shouldn't stop service indexing
+    }
 }
