@@ -35,14 +35,6 @@ const indexHTML = `
 <body>
     <h1>ArcGIS Service Indexer</h1>
     
-    <div class="form-group">
-        <label for="serviceUrl">ArcGIS REST Service URL:</label>
-        <input type="url" id="serviceUrl" placeholder="https://services.arcgis.com/example/arcgis/rest/services/MyService/MapServer">
-        <button onclick="submitService()">Submit for Indexing</button>
-    </div>
-    
-    <div id="status"></div>
-    
     <div class="search-section">
         <h2>Search Indexed Services</h2>
         <div class="form-group">
@@ -145,7 +137,7 @@ const indexHTML = `
                 }
             }, 2000); // Poll every 2 seconds
         }
-        
+
         async function searchServices() {
             const query = document.getElementById('searchQuery').value;
             const resultsDiv = document.getElementById('searchResults');
@@ -230,6 +222,7 @@ app.get('/', async (c) => {
     // Inject counter into HTML
     const counterHtml = `<div style="margin-bottom: 24px; padding: 12px; background: #f5f5f5; border-radius: 6px; font-size: 1.1em;">
         <strong>Total servers processed:</strong> ${totalServers} &nbsp; | &nbsp; <strong>Total services indexed:</strong> ${totalServices}
+        &nbsp; <a href="/add-more" style="color: #0066cc; text-decoration: underline; font-weight: normal; font-size: 0.95em;">Add more</a>
     </div>`;
     return c.html(indexHTML.replace('<body>', `<body>${counterHtml}`));
 });
@@ -382,6 +375,114 @@ app.get('/api/progress', async (c) => {
     } catch (error) {
         return c.json({ error: 'Failed to get progress' }, 500);
     }
+});
+
+// New route for adding more services (GET /add-more)
+app.get('/add-more', async (c) => {
+    // Fetch all servers (base URLs up to /rest/services)
+    const servers = await c.env.INDEXED_SERVICES.get('__servers__', 'json') || [];
+    // Prepare stats for each base URL
+    let serverStats = {};
+    for (const baseUrl of servers) {
+        serverStats[baseUrl] = { count: 0, lastIndexed: null };
+    }
+    // List all keys in KV (simulate with search index)
+    const searchIndex = await c.env.INDEXED_SERVICES.get('__search_index__', 'json') || {};
+    const allServiceKeys = new Set();
+    Object.values(searchIndex).forEach(keys => keys.forEach(k => allServiceKeys.add(k)));
+    for (const key of allServiceKeys) {
+        const serviceData = await c.env.INDEXED_SERVICES.get(key, 'json');
+        if (serviceData && serviceData.url) {
+            const baseUrl = getArcGISBaseUrl(serviceData.url);
+            if (baseUrl && serverStats[baseUrl] !== undefined) {
+                serverStats[baseUrl].count++;
+                const indexedAt = new Date(serviceData.indexedAt);
+                if (!serverStats[baseUrl].lastIndexed || indexedAt > serverStats[baseUrl].lastIndexed) {
+                    serverStats[baseUrl].lastIndexed = indexedAt;
+                }
+            }
+        }
+    }
+    // Build HTML table
+    let tableRows = Object.entries(serverStats).map(([baseUrl, stats]) =>
+        '<tr><td><a href="' + baseUrl + '" target="_blank">' + baseUrl + '</a></td><td>' + stats.count + '</td><td>' + (stats.lastIndexed ? stats.lastIndexed.toLocaleString() : '') + '</td></tr>'
+    ).join('');
+    const statsTable = '<table border="1" cellpadding="6" style="margin-top:24px;"><thead><tr><th>Server URL</th><th>Service Count</th><th>Last Indexed</th></tr></thead><tbody>' + tableRows + '</tbody></table>';
+    return c.html(`
+        <!DOCTYPE html>
+        <html lang="en">
+        <head>
+            <meta charset="UTF-8">
+            <meta name="viewport" content="width=device-width, initial-scale=1.0">
+            <title>Add More Services</title>
+            <style>
+                body { font-family: Arial, sans-serif; max-width: 800px; margin: 0 auto; padding: 20px; }
+                h1 { font-size: 1.5em; margin-bottom: 20px; }
+                .form-group { margin-bottom: 15px; }
+                label { display: block; margin-bottom: 5px; font-weight: bold; }
+                textarea { width: 100%; min-height: 80px; padding: 10px; border: 1px solid #ddd; border-radius: 4px; font-family: monospace; }
+                button { background: #28a745; color: white; padding: 10px 20px; border: none; border-radius: 4px; cursor: pointer; }
+                button:hover { background: #218838; }
+                .status { margin-top: 10px; }
+                .status.success { color: #155724; }
+                .status.error { color: #721c24; }
+                table { border-collapse: collapse; width: 100%; }
+                th, td { padding: 8px 12px; border: 1px solid #ddd; }
+                th { background: #f5f5f5; }
+            </style>
+        </head>
+        <body>
+            <button onclick="window.location.href='/'" style="background:#0066cc;color:white;padding:10px 20px;border:none;border-radius:4px;cursor:pointer;margin-bottom:20px;">← Back to Search</button>
+            <h1>Add More ArcGIS Services</h1>
+            <div class="form-group">
+                <label for="serviceUrls">ArcGIS REST Service URLs (one per line):</label>
+                <textarea id="serviceUrls" placeholder="https://services.arcgis.com/example/arcgis/rest/services/MyService/MapServer\nhttps://another.server.com/arcgis/rest/services/AnotherService/MapServer"></textarea>
+            </div>
+            <button onclick="submitServices()">Submit for Indexing</button>
+            <div id="status" class="status"></div>
+            <h2 style="margin-top:32px;">Indexed Servers</h2>
+            ${statsTable}
+            <script>
+                async function submitServices() {
+                    console.log("submitServices called");
+                    const textarea = document.getElementById("serviceUrls");
+                    const statusDiv = document.getElementById("status");
+                    const urls = textarea.value.split(/\\r?\\n/).map(u => u.trim()).filter(u => u.length > 0);
+                    if (urls.length === 0) {
+                        statusDiv.innerHTML = "<div class=\\"error\\">Please enter at least one valid URL</div>";
+                        return;
+                    }
+                    let successCount = 0, failCount = 0, failList = [];
+                    for (const url of urls) {
+                        try {
+                            const response = await fetch("/api/submit", {
+                                method: "POST",
+                                headers: { "Content-Type": "application/json" },
+                                body: JSON.stringify({ url })
+                            });
+                            const result = await response.json();
+                            if (response.ok) {
+                                successCount++;
+                            } else {
+                                failCount++;
+                                failList.push(url + ": " + (result.error || "Unknown error"));
+                            }
+                        } catch (error) {
+                            failCount++;
+                            failList.push(url + ": Network error");
+                        }
+                    }
+                    let msg = "<div class=\\"success\\">" + successCount + " submitted successfully.</div>";
+                    if (failCount > 0) {
+                        msg += "<div class=\\"error\\">" + failCount + " failed:<br>" + failList.join("<br>") + "</div>";
+                    }
+                    statusDiv.innerHTML = msg;
+                    textarea.value = "";
+                }
+            </script>
+        </body>
+        </html>
+    `);
 });
 
 export default {
@@ -857,10 +958,10 @@ async function updateSearchIndicesBatch(env, updates) {
             // Update metadata counters
             currentMetadata.totalServices = (currentMetadata.totalServices || 0) + 1;
 
-            // Count unique servers
-            const hostname = new URL(serviceData.url).hostname;
-            if (!currentServers.has(hostname)) {
-                currentServers.add(hostname);
+            // Count unique servers by base URL up to /rest/services
+            const baseUrl = getArcGISBaseUrl(serviceData.url);
+            if (baseUrl && !currentServers.has(baseUrl)) {
+                currentServers.add(baseUrl);
                 currentMetadata.totalServers = currentServers.size;
             }
         }
@@ -877,5 +978,15 @@ async function updateSearchIndicesBatch(env, updates) {
     } catch (error) {
         console.error('Error updating search indices:', error);
         // Don't throw - search index update failure shouldn't stop service indexing
+    }
+}
+
+// Helper to extract the base URL up to /rest/services
+function getArcGISBaseUrl(url) {
+    try {
+        const match = url.match(/^(https?:\/\/[^\/]+\/.*?\/rest\/services)/);
+        return match ? match[1] : null;
+    } catch {
+        return null;
     }
 }
