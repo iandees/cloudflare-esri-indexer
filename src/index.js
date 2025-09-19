@@ -379,33 +379,11 @@ app.get('/api/progress', async (c) => {
 
 // New route for adding more services (GET /add-more)
 app.get('/add-more', async (c) => {
-    // Fetch all servers (base URLs up to /rest/services)
-    const servers = await c.env.INDEXED_SERVICES.get('__servers__', 'json') || [];
-    // Prepare stats for each base URL
-    let serverStats = {};
-    for (const baseUrl of servers) {
-        serverStats[baseUrl] = { count: 0, lastIndexed: null };
-    }
-    // List all keys in KV (simulate with search index)
-    const searchIndex = await c.env.INDEXED_SERVICES.get('__search_index__', 'json') || {};
-    const allServiceKeys = new Set();
-    Object.values(searchIndex).forEach(keys => keys.forEach(k => allServiceKeys.add(k)));
-    for (const key of allServiceKeys) {
-        const serviceData = await c.env.INDEXED_SERVICES.get(key, 'json');
-        if (serviceData && serviceData.url) {
-            const baseUrl = getArcGISBaseUrl(serviceData.url);
-            if (baseUrl && serverStats[baseUrl] !== undefined) {
-                serverStats[baseUrl].count++;
-                const indexedAt = new Date(serviceData.indexedAt);
-                if (!serverStats[baseUrl].lastIndexed || indexedAt > serverStats[baseUrl].lastIndexed) {
-                    serverStats[baseUrl].lastIndexed = indexedAt;
-                }
-            }
-        }
-    }
+    // Read server stats summary from KV (single request)
+    const serverStats = await c.env.INDEXED_SERVICES.get('__server_stats__', 'json') || {};
     // Build HTML table
     let tableRows = Object.entries(serverStats).map(([baseUrl, stats]) =>
-        '<tr><td><a href="' + baseUrl + '" target="_blank">' + baseUrl + '</a></td><td>' + stats.count + '</td><td>' + (stats.lastIndexed ? stats.lastIndexed.toLocaleString() : '') + '</td></tr>'
+        '<tr><td><a href="' + baseUrl + '" target="_blank">' + baseUrl + '</a></td><td>' + stats.count + '</td><td>' + (stats.lastIndexed ? new Date(stats.lastIndexed).toLocaleString() : '') + '</td></tr>'
     ).join('');
     const statsTable = '<table border="1" cellpadding="6" style="margin-top:24px;"><thead><tr><th>Server URL</th><th>Service Count</th><th>Last Indexed</th></tr></thead><tbody>' + tableRows + '</tbody></table>';
     return c.html(`
@@ -566,7 +544,7 @@ function getServiceTypeFromUrl(url) {
 }
 
 // Helper for fetch with timeout
-async function fetchWithTimeout(url, options = {}, timeoutMs = 1000) {
+async function fetchWithTimeout(url, options = {}, timeoutMs = 2000) {
     const controller = new AbortController();
     const id = setTimeout(() => controller.abort(), timeoutMs);
     options.signal = controller.signal;
@@ -893,20 +871,19 @@ async function updateSearchIndices(env, serviceKey, serviceData) {
 async function updateSearchIndicesBatch(env, updates) {
     try {
         if (updates.length === 0) return;
-
         // Batch read all indices at once
-        const [searchIndex, typeIndex, metadata, servers] = await Promise.all([
+        const [searchIndex, typeIndex, metadata, servers, serverStats] = await Promise.all([
             env.INDEXED_SERVICES.get('__search_index__', 'json'),
             env.INDEXED_SERVICES.get('__type_index__', 'json'),
             env.INDEXED_SERVICES.get('__metadata__', 'json'),
-            env.INDEXED_SERVICES.get('__servers__', 'json')
+            env.INDEXED_SERVICES.get('__servers__', 'json'),
+            env.INDEXED_SERVICES.get('__server_stats__', 'json')
         ]);
-
         const currentSearchIndex = searchIndex || {};
         const currentTypeIndex = typeIndex || {};
         const currentMetadata = metadata || { totalServers: 0, totalServices: 0 };
         const currentServers = new Set(servers || []);
-
+        const currentServerStats = serverStats || {};
         // Process all updates
         for (const { serviceKey, serviceData } of updates) {
             // Extract searchable terms from service data
@@ -960,20 +937,35 @@ async function updateSearchIndicesBatch(env, updates) {
 
             // Count unique servers by base URL up to /rest/services
             const baseUrl = getArcGISBaseUrl(serviceData.url);
-            if (baseUrl && !currentServers.has(baseUrl)) {
-                currentServers.add(baseUrl);
-                currentMetadata.totalServers = currentServers.size;
+            if (baseUrl) {
+                if (!currentServers.has(baseUrl)) {
+                    currentServers.add(baseUrl);
+                    currentMetadata.totalServers = currentServers.size;
+                }
+                // Update server stats summary
+                // Ensure indexedAt is set
+                if (!serviceData.indexedAt) {
+                    serviceData.indexedAt = new Date().toISOString();
+                }
+                if (!currentServerStats[baseUrl]) {
+                    currentServerStats[baseUrl] = { count: 1, lastIndexed: serviceData.indexedAt };
+                } else {
+                    currentServerStats[baseUrl].count++;
+                    // Update lastIndexed if newer
+                    if (!currentServerStats[baseUrl].lastIndexed || new Date(serviceData.indexedAt) > new Date(currentServerStats[baseUrl].lastIndexed)) {
+                        currentServerStats[baseUrl].lastIndexed = serviceData.indexedAt;
+                    }
+                }
             }
         }
-
         // Batch write all indices at once
         await Promise.all([
             env.INDEXED_SERVICES.put('__search_index__', JSON.stringify(currentSearchIndex)),
             env.INDEXED_SERVICES.put('__type_index__', JSON.stringify(currentTypeIndex)),
             env.INDEXED_SERVICES.put('__metadata__', JSON.stringify(currentMetadata)),
-            env.INDEXED_SERVICES.put('__servers__', JSON.stringify([...currentServers]))
+            env.INDEXED_SERVICES.put('__servers__', JSON.stringify([...currentServers])),
+            env.INDEXED_SERVICES.put('__server_stats__', JSON.stringify(currentServerStats))
         ]);
-
         console.log(`📑 Updated search indices for ${updates.length} services`);
     } catch (error) {
         console.error('Error updating search indices:', error);
