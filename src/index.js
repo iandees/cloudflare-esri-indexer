@@ -749,9 +749,15 @@ function isCatalogUrl(url) {
 }
 
 // Process ArcGIS catalog (folders and services) with batched operations
-async function processCatalog(catalogUrl, env, parentProgressKey = null) {
+async function processCatalog(catalogUrl, env, parentProgressKey = null, rootUrl = null) {
     try {
         console.log(`📂 Processing catalog: ${catalogUrl}`);
+
+        // On first call, extract rootUrl from catalogUrl if not provided
+        if (!rootUrl) {
+            const match = catalogUrl.match(/^(https?:\/\/[^\/]+\/.*?\/rest\/services)/);
+            rootUrl = match ? match[1] : catalogUrl.replace(/\/[^\/]*$/, '');
+        }
 
         let baseUrl = catalogUrl;
         if (!baseUrl.endsWith('?f=json')) {
@@ -788,7 +794,8 @@ async function processCatalog(catalogUrl, env, parentProgressKey = null) {
             console.log(`📋 Found ${totalServices} services in catalog`);
 
             for (const service of catalogInfo.services) {
-                const serviceUrl = buildServiceUrl(catalogUrl, service.name, service.type);
+                // Use rootUrl for service URL construction
+                const serviceUrl = buildServiceUrl(rootUrl, service.name, service.type);
                 try {
                     const serviceData = await processArcGISService(serviceUrl);
                     const serviceKey = btoa(serviceUrl).replace(/[^a-zA-Z0-9]/g, '');
@@ -859,7 +866,8 @@ async function processCatalog(catalogUrl, env, parentProgressKey = null) {
             for (const folder of catalogInfo.folders) {
                 const folderUrl = catalogUrl.replace(/\/$/, '') + '/' + folder;
                 try {
-                    await processCatalog(folderUrl, env, parentProgressKey);
+                    // Pass rootUrl down recursively
+                    await processCatalog(folderUrl, env, parentProgressKey, rootUrl);
                 } catch (folderError) {
                     console.error(`❌ Failed to process folder ${folderUrl}:`, folderError);
                 }
@@ -892,13 +900,11 @@ async function processCatalog(catalogUrl, env, parentProgressKey = null) {
     }
 }
 
-// Build full service URL from catalog URL and service name/type
-function buildServiceUrl(catalogUrl, serviceName, serviceType) {
-    // Extract the root /rest/services part from the catalogUrl
-    const match = catalogUrl.match(/^(https?:\/\/[^\/]+\/arcgis\/rest\/services)/);
-    const rootUrl = match ? match[1] : catalogUrl.replace(/\/?$/, '');
-    // Build the service URL
-    return rootUrl + '/' + serviceName + (serviceType ? '/' + serviceType : '');
+// Build full service URL from root URL and service name/type
+function buildServiceUrl(rootUrl, serviceName, serviceType) {
+    // Always use the rootUrl ending in /rest/services
+    const baseUrl = rootUrl.replace(/\/$/, '');
+    return baseUrl + '/' + serviceName + (serviceType ? '/' + serviceType : '');
 }
 
 // Helper function to update search indices when a service is indexed
