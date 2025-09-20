@@ -113,7 +113,7 @@ const indexHTML = `
                     if (progress.state === 'processing') {
                         statusDiv.innerHTML = '<div class="status">Processing...</div>' + countHtml;
                     } else if (progress.state === 'processed') {
-                        statusDiv.innerHTML = '<div class="status success">Processed!</div>' + countHtml;
+                        statusDiv.innerHTML = '<div class="status success">Completed!</div>' + countHtml;
                         clearInterval(progressPollInterval);
                         if (progress.results && progress.results.layers) {
                             const layersHtml = progress.results.layers.map(layer =>
@@ -241,11 +241,9 @@ app.post('/api/submit', async (c) => {
             return c.json({ error: 'URL must be an ArcGIS REST services URL' }, 400);
         }
 
-        // Add to progress tracker KV FIRST
-        const progressKey = btoa(url).replace(/[^a-zA-Z0-9]/g, '');
-        await c.env.PROGRESS_TRACKER.put(progressKey, JSON.stringify({
+        await c.env.PROGRESS_TRACKER.put(url, JSON.stringify({
             url,
-            state: 'processing',
+            state: 'queued',
             submittedAt: new Date().toISOString()
         }));
 
@@ -257,6 +255,7 @@ app.post('/api/submit', async (c) => {
 
         return c.json({ message: 'URL submitted for indexing', url });
     } catch (error) {
+        console.error('Error in /api/submit:', error);
         return c.json({ error: 'Failed to submit URL' }, 500);
     }
 });
@@ -366,8 +365,7 @@ app.get('/api/progress', async (c) => {
         if (!url) {
             return c.json({ error: 'Missing url parameter' }, 400);
         }
-        const progressKey = btoa(url).replace(/[^a-zA-Z0-9]/g, '');
-        const progress = await c.env.PROGRESS_TRACKER.get(progressKey, 'json');
+        const progress = await c.env.PROGRESS_TRACKER.get(url, 'json');
         if (!progress) {
             return c.json({ error: 'No progress found for this URL' }, 404);
         }
@@ -383,28 +381,45 @@ app.get('/add-more', async (c) => {
     const serverStats = await c.env.INDEXED_SERVICES.get('__server_stats__', 'json') || {};
     // List all progress tracker keys (all submitted servers)
     let allServers = [];
-    if (c.env.PROGRESS_TRACKER.list) {
-        // Cloudflare KV supports .list()
-        const allProgress = await c.env.PROGRESS_TRACKER.list();
-        for (const item of allProgress.keys) {
-            const progress = await c.env.PROGRESS_TRACKER.get(item.name, 'json');
-            if (progress && progress.url) {
-                let status = '';
-                let errorMsg = '';
-                if (progress.state === 'processing') {
-                    status = 'Queued';
-                } else if (progress.state === 'processed') {
-                    status = 'Completed';
-                } else if (progress.state === 'failed') {
-                    status = 'Error';
-                    errorMsg = progress.error ? ' (' + progress.error + ')' : '';
-                } else {
-                    status = progress.state || 'Unknown';
-                }
-                allServers.push({ url: progress.url, status, errorMsg });
-            }
+    const allProgress = await c.env.PROGRESS_TRACKER.list();
+    const allKeys = allProgress.keys.map(k => k.name);
+    // Batch keys into chunks of 100
+    const chunkSize = 100;
+    let allProgressMap = {};
+    for (let i = 0; i < allKeys.length; i += chunkSize) {
+        const chunk = allKeys.slice(i, i + chunkSize);
+        const chunkResult = await c.env.PROGRESS_TRACKER.get(chunk, 'json');
+        // Add all entries from the chunkResult map to allProgressMap
+        for (const [key, value] of chunkResult.entries()) {
+            allProgressMap[key] = value;
         }
     }
+    const allProgressSortedEntries = Object.entries(allProgressMap || {}).sort((a, b) => {
+        const dateA = new Date(a[1]?.submittedAt || 0);
+        const dateB = new Date(b[1]?.submittedAt || 0);
+        return dateB - dateA;
+    });
+    for (const item of allProgressSortedEntries) {
+        const progress = item[1];
+        if (progress && progress.url) {
+            let status = '';
+            let errorMsg = '';
+            if (progress.state === 'queued') {
+                status = 'Queued';
+            } else if (progress.state === 'processing') {
+                status = 'Processing';
+            } else if (progress.state === 'processed') {
+                status = 'Completed';
+            } else if (progress.state === 'failed') {
+                status = 'Error';
+                errorMsg = progress.error ? ' (' + progress.error + ')' : '';
+            } else {
+                status = progress.state || 'Unknown';
+            }
+            allServers.push({ url: progress.url, status, errorMsg });
+        }
+    }
+
     // Build all servers table
     let allServersTable = '';
     if (allServers.length > 0) {
@@ -513,20 +528,27 @@ export default {
                 console.log(`🚀 Starting to process ArcGIS URL: ${url}`);
                 let results = null;
                 let servicesIndexed = 0;
-                const progressKey = btoa(url).replace(/[^a-zA-Z0-9]/g, '');
+
+                await env.PROGRESS_TRACKER.put(url, JSON.stringify({
+                    url,
+                    state: 'processing',
+                    processedAt: new Date().toISOString(),
+                    results,
+                    servicesIndexed
+                }));
+
                 if (isCatalogUrl(url)) {
                     // For catalogs, pass progressKey to processCatalog for incremental updates
-                    await processCatalog(url, env, progressKey);
+                    await processCatalog(url, env, url);
                     // After catalog, get final count
-                    const progress = await env.PROGRESS_TRACKER.get(progressKey, 'json');
+                    const progress = await env.PROGRESS_TRACKER.get(url, 'json');
                     servicesIndexed = progress && progress.servicesIndexed ? progress.servicesIndexed : 0;
                     results = { catalogProcessed: true };
                 } else {
                     const serviceData = await processArcGISService(url);
                     results = serviceData;
                     servicesIndexed = 1;
-                    const serviceKey = btoa(url).replace(/[^a-zA-Z0-9]/g, '');
-                    await env.INDEXED_SERVICES.put(serviceKey, JSON.stringify({
+                    await env.INDEXED_SERVICES.put(url, JSON.stringify({
                         ...serviceData,
                         submittedAt,
                         indexedAt: new Date().toISOString()
@@ -537,23 +559,24 @@ export default {
 
                     console.log(`✅ Successfully indexed service: ${url} (${serviceData.layers.length} layers processed)`);
                 }
+
                 // Update progress tracker KV
-                await env.PROGRESS_TRACKER.put(progressKey, JSON.stringify({
+                await env.PROGRESS_TRACKER.put(url, JSON.stringify({
                     url,
                     state: 'processed',
                     processedAt: new Date().toISOString(),
                     results,
                     servicesIndexed
                 }));
+
                 message.ack();
             } catch (error) {
                 try {
                     const url = message.body.url;
-                    const progressKey = btoa(url).replace(/[^a-zA-Z0-9]/g, '');
                     // Try to get current count
-                    let progress = await env.PROGRESS_TRACKER.get(progressKey, 'json') || {};
+                    let progress = await env.PROGRESS_TRACKER.get(url, 'json') || {};
                     let servicesIndexed = progress.servicesIndexed || 0;
-                    await env.PROGRESS_TRACKER.put(progressKey, JSON.stringify({
+                    await env.PROGRESS_TRACKER.put(url, JSON.stringify({
                         url,
                         state: 'failed',
                         processedAt: new Date().toISOString(),
@@ -749,7 +772,7 @@ function isCatalogUrl(url) {
 }
 
 // Process ArcGIS catalog (folders and services) with batched operations
-async function processCatalog(catalogUrl, env, parentProgressKey = null, rootUrl = null) {
+async function processCatalog(catalogUrl, env, rootUrl = null) {
     try {
         console.log(`📂 Processing catalog: ${catalogUrl}`);
 
@@ -831,14 +854,12 @@ async function processCatalog(catalogUrl, env, parentProgressKey = null, rootUrl
                     await updateSearchIndicesBatch(env, indexUpdateBatch);
 
                     // Update progress less frequently
-                    if (parentProgressKey) {
-                        await env.PROGRESS_TRACKER.put(parentProgressKey, JSON.stringify({
-                            url: catalogUrl,
-                            state: 'processing',
-                            processedAt: new Date().toISOString(),
-                            servicesIndexed: servicesIndexed
-                        }));
-                    }
+                    await env.PROGRESS_TRACKER.put(rootUrl, JSON.stringify({
+                        url: rootUrl,
+                        state: 'processing',
+                        processedAt: new Date().toISOString(),
+                        servicesIndexed: servicesIndexed
+                    }));
 
                     // Clear batches
                     serviceBatch.length = 0;
@@ -867,7 +888,7 @@ async function processCatalog(catalogUrl, env, parentProgressKey = null, rootUrl
                 const folderUrl = catalogUrl.replace(/\/$/, '') + '/' + folder;
                 try {
                     // Pass rootUrl down recursively
-                    await processCatalog(folderUrl, env, parentProgressKey, rootUrl);
+                    await processCatalog(folderUrl, env, rootUrl);
                 } catch (folderError) {
                     console.error(`❌ Failed to process folder ${folderUrl}:`, folderError);
                 }
@@ -875,22 +896,12 @@ async function processCatalog(catalogUrl, env, parentProgressKey = null, rootUrl
         }
 
         console.log(`✅ Catalog processing complete: ${catalogUrl} (${servicesIndexed} services indexed)`);
-
-        // Final update to parent progress if applicable
-        if (parentProgressKey) {
-            await env.PROGRESS_TRACKER.put(parentProgressKey, JSON.stringify({
-                url: catalogUrl,
-                state: 'processed',
-                processedAt: new Date().toISOString(),
-                servicesIndexed
-            }));
-        }
     } catch (error) {
         console.error(`💥 Error processing catalog ${catalogUrl}:`, error);
-        // If processing catalog fails, mark parent progress as failed (if applicable)
-        if (parentProgressKey) {
-            await env.PROGRESS_TRACKER.put(parentProgressKey, JSON.stringify({
-                url: catalogUrl,
+        // If processing catalog fails, mark progress as failed
+        if (rootUrl) {
+            await env.PROGRESS_TRACKER.put(rootUrl, JSON.stringify({
+                url: rootUrl,
                 state: 'failed',
                 processedAt: new Date().toISOString(),
                 error: error.message || String(error)
