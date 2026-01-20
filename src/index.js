@@ -6,225 +6,17 @@ const app = new Hono();
 // Enable CORS for API endpoints
 app.use('/api/*', cors());
 
-// HTML template for the web interface
-const indexHTML = `
-<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>ArcGIS Service Indexer</title>
-    <style>
-        body { font-family: Arial, sans-serif; max-width: 1200px; margin: 0 auto; padding: 20px; }
-        .form-group { margin-bottom: 20px; }
-        label { display: block; margin-bottom: 5px; font-weight: bold; }
-        input[type="url"] { width: 100%; padding: 10px; border: 1px solid #ddd; border-radius: 4px; }
-        button { background: #0066cc; color: white; padding: 10px 20px; border: none; border-radius: 4px; cursor: pointer; }
-        button:hover { background: #0052a3; }
-        .search-section { margin-top: 40px; padding-top: 20px; border-top: 1px solid #eee; }
-        .results { margin-top: 20px; }
-        .service-item { border: 1px solid #ddd; padding: 10px 15px; margin-bottom: 8px; border-radius: 4px; display: flex; flex-direction: column; gap: 4px; }
-        .service-header { font-size: 1.1em; font-weight: bold; display: flex; align-items: center; gap: 8px; }
-        .service-url { font-size: 0.95em; color: #0066cc; word-break: break-all; }
-        .service-meta { font-size: 0.9em; color: #555; display: flex; gap: 16px; }
-        .status { padding: 10px; margin: 10px 0; border-radius: 4px; }
-        .status.success { background: #d4edda; color: #155724; }
-        .status.error { background: #f8d7da; color: #721c24; }
-    </style>
-</head>
-<body>
-    <h1>ArcGIS Service Indexer</h1>
-    
-    <div class="search-section">
-        <h2>Search Indexed Services</h2>
-        <div class="form-group">
-            <label for="searchQuery">Search layers:</label>
-            <input type="text" id="searchQuery" placeholder="Enter search terms...">
-        </div>
-        <div class="form-group">
-            <label>Service Types:</label>
-            <div id="serviceTypeCheckboxes">
-                <label><input type="checkbox" value="MapServer" checked> 🗺️ MapServer</label>
-                <label><input type="checkbox" value="FeatureServer" checked> 📝 FeatureServer</label>
-                <label><input type="checkbox" value="ImageServer" checked> 🖼️ ImageServer</label>
-                <label><input type="checkbox" value="GeocodeServer" checked> 📍 GeocodeServer</label>
-                <label><input type="checkbox" value="NetworkServer" checked> 🛣️ NetworkServer</label>
-                <label><input type="checkbox" value="GlobeServer" checked> 🌐 GlobeServer</label>
-                <label><input type="checkbox" value="GPServer" checked> ⚙️ GPServer</label>
-            </div>
-        </div>
-        <button onclick="searchServices()">Search</button>
-        <div id="searchResults" class="results"></div>
-    </div>
-
-    <script>
-        let progressPollInterval = null;
-
-        async function submitService() {
-            const url = document.getElementById('serviceUrl').value;
-            const statusDiv = document.getElementById('status');
-
-            if (!url) {
-                statusDiv.innerHTML = '<div class="status error">Please enter a valid URL</div>';
-                return;
-            }
-
-            try {
-                const response = await fetch('/api/submit', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ url })
-                });
-
-                const result = await response.json();
-
-                if (response.ok) {
-                    statusDiv.innerHTML = '<div class="status success">Service submitted for indexing!</div>';
-                    document.getElementById('serviceUrl').value = '';
-                    // Start polling for progress
-                    startProgressPolling(url);
-                } else {
-                    statusDiv.innerHTML = '<div class="status error">Error: ' + result.error + '</div>';
-                }
-            } catch (error) {
-                statusDiv.innerHTML = '<div class="status error">Network error occurred</div>';
-            }
-        }
-
-        function startProgressPolling(url) {
-            const statusDiv = document.getElementById('status');
-            if (progressPollInterval) {
-                clearInterval(progressPollInterval);
-            }
-            statusDiv.innerHTML = '<div class="status">Processing...</div>';
-            progressPollInterval = setInterval(async () => {
-                try {
-                    const response = await fetch('/api/progress?url=' + encodeURIComponent(url));
-                    if (!response.ok) {
-                        statusDiv.innerHTML = '<div class="status error">Error checking progress</div>';
-                        clearInterval(progressPollInterval);
-                        return;
-                    }
-                    const progress = await response.json();
-                    let countHtml = '';
-                    if (typeof progress.servicesIndexed === 'number') {
-                        countHtml = '<div><strong>Services indexed so far:</strong> ' + progress.servicesIndexed + '</div>';
-                    }
-                    if (progress.state === 'processing') {
-                        statusDiv.innerHTML = '<div class="status">Processing...</div>' + countHtml;
-                    } else if (progress.state === 'processed') {
-                        statusDiv.innerHTML = '<div class="status success">Completed!</div>' + countHtml;
-                        clearInterval(progressPollInterval);
-                        if (progress.results && progress.results.layers) {
-                            const layersHtml = progress.results.layers.map(layer =>
-                                '<li>' + (layer.name || 'Unnamed Layer') + '</li>'
-                            ).join('');
-                            statusDiv.innerHTML += '<div><strong>Layers found:</strong><ul>' + layersHtml + '</ul></div>';
-                        }
-                    } else if (progress.state === 'failed') {
-                        statusDiv.innerHTML = '<div class="status error">Failed to index service.</div>' + countHtml;
-                        if (progress.error) {
-                            statusDiv.innerHTML += '<div><strong>Error:</strong> ' + progress.error + '</div>';
-                        }
-                        clearInterval(progressPollInterval);
-                    } else {
-                        statusDiv.innerHTML = '<div class="status error">Unknown progress state</div>' + countHtml;
-                        clearInterval(progressPollInterval);
-                    }
-                } catch (err) {
-                    statusDiv.innerHTML = '<div class="status error">Error polling progress</div>';
-                    clearInterval(progressPollInterval);
-                }
-            }, 2000); // Poll every 2 seconds
-        }
-
-        async function searchServices() {
-            const query = document.getElementById('searchQuery').value;
-            const resultsDiv = document.getElementById('searchResults');
-            const typeCheckboxes = document.querySelectorAll('#serviceTypeCheckboxes input[type="checkbox"]');
-            const selectedTypes = Array.from(typeCheckboxes).filter(cb => cb.checked).map(cb => cb.value);
-            let url = '/api/search?q=' + encodeURIComponent(query);
-            if (selectedTypes.length > 0) {
-                url += '&type=' + encodeURIComponent(selectedTypes.join(','));
-            }
-            if (!query && selectedTypes.length === 0) {
-                resultsDiv.innerHTML = '';
-                return;
-            }
-            try {
-                const response = await fetch(url);
-                const results = await response.json();
-                
-                if (results.length === 0) {
-                    resultsDiv.innerHTML = '<p>No results found.</p>';
-                    return;
-                }
-                
-                const emojiMap = {
-                    'MapServer': '🗺️',
-                    'FeatureServer': '📝',
-                    'ImageServer': '🖼️',
-                    'GeocodeServer': '📍',
-                    'NetworkServer': '🛣️',
-                    'GlobeServer': '🌐',
-                    'GPServer': '⚙️'
-                };
-                const html = results.map(function(service) {
-                    // Use serviceIdentifier if available, else fallback to url
-                    var identifier = service.serviceIdentifier || service.url || 'Unknown Service';
-                    var emoji = emojiMap[service.serviceType] || '';
-                    var matchReason = '';
-                    if (service.serviceNameMatch && service.matchingLayers.length > 0) {
-                        matchReason = '<span><strong>Matches:</strong> Service name and layers: ' + service.matchingLayers.join(', ') + '</span>';
-                    } else if (service.serviceNameMatch) {
-                        matchReason = '<span><strong>Matches:</strong> Service name</span>';
-                    } else if (service.matchingLayers.length > 0) {
-                        matchReason = '<span><strong>Matches:</strong> Layer(s): ' + service.matchingLayers.join(', ') + '</span>';
-                    }
-                    return (
-                        '<div class="service-item">' +
-                            '<div class="service-header">' + emoji + ' ' + identifier + '</div>' +
-                            '<div class="service-url"><a href="' + service.url + '" target="_blank">' + service.url + '</a></div>' +
-                            '<div class="service-meta">' +
-                                '<span><strong>Type:</strong> ' + emoji + ' ' + (service.serviceType || 'Unknown') + '</span>' +
-                                '<span><strong>Indexed:</strong> ' + (service.indexedAt ? new Date(service.indexedAt).toLocaleDateString() : '') + '</span>' +
-                            '</div>' +
-                            matchReason +
-                        '</div>'
-                    );
-                }).join('');
-                
-                resultsDiv.innerHTML = html;
-            } catch (error) {
-                resultsDiv.innerHTML = '<p>Error searching services</p>';
-            }
-        }
-    </script>
-</body>
-</html>`;
-
-// Main page route
-app.get('/', async (c) => {
-    // Get cached counts from metadata instead of listing all keys
-    let totalServers = 0;
-    let totalServices = 0;
+// API endpoint to get stats for the frontend
+app.get('/api/stats', async (c) => {
     try {
         const metadata = await c.env.INDEXED_SERVICES.get('__metadata__', 'json');
-        if (metadata) {
-            totalServers = metadata.totalServers || 0;
-            totalServices = metadata.totalServices || 0;
-        }
-    } catch (err) {
-        // If error, just show 0
-        totalServers = 0;
-        totalServices = 0;
+        return c.json({
+            totalServers: metadata?.totalServers || 0,
+            totalServices: metadata?.totalServices || 0
+        });
+    } catch (error) {
+        return c.json({ totalServers: 0, totalServices: 0 });
     }
-    // Inject counter into HTML
-    const counterHtml = `<div style="margin-bottom: 24px; padding: 12px; background: #f5f5f5; border-radius: 6px; font-size: 1.1em;">
-        <strong>Total servers processed:</strong> ${totalServers} &nbsp; | &nbsp; <strong>Total services indexed:</strong> ${totalServices}
-        &nbsp; <a href="/add-more" style="color: #0066cc; text-decoration: underline; font-weight: normal; font-size: 0.95em;">Add more</a>
-    </div>`;
-    return c.html(indexHTML.replace('<body>', `<body>${counterHtml}`));
 });
 
 // API endpoint to submit a service URL for indexing
@@ -375,146 +167,82 @@ app.get('/api/progress', async (c) => {
     }
 });
 
-// New route for adding more services (GET /add-more)
-app.get('/add-more', async (c) => {
-    // Read server stats summary from KV (single request)
-    const serverStats = await c.env.INDEXED_SERVICES.get('__server_stats__', 'json') || {};
-    // List all progress tracker keys (all submitted servers)
-    let allServers = [];
-    const allProgress = await c.env.PROGRESS_TRACKER.list();
-    const allKeys = allProgress.keys.map(k => k.name);
-    // Batch keys into chunks of 100
-    const chunkSize = 100;
-    let allProgressMap = {};
-    for (let i = 0; i < allKeys.length; i += chunkSize) {
-        const chunk = allKeys.slice(i, i + chunkSize);
-        const chunkResult = await c.env.PROGRESS_TRACKER.get(chunk, 'json');
-        // Add all entries from the chunkResult map to allProgressMap
-        for (const [key, value] of chunkResult.entries()) {
-            allProgressMap[key] = value;
-        }
+// API endpoint to get all submitted servers with their progress
+app.get('/api/progress-list', async (c) => {
+    try {
+        const allServers = [];
+        const allProgress = await c.env.PROGRESS_TRACKER.list();
+        const allKeys = allProgress.keys.map(k => k.name);
+
+        // Fetch all progress items
+        const progressPromises = allKeys.map(key => c.env.PROGRESS_TRACKER.get(key, 'json'));
+        const progressItems = await Promise.all(progressPromises);
+
+        // Build the sorted list
+        const itemsWithDates = progressItems
+            .filter(p => p && p.url)
+            .map(p => ({
+                url: p.url,
+                status: p.state === 'queued' ? 'Queued' :
+                        p.state === 'processing' ? 'Processing' :
+                        p.state === 'processed' ? 'Completed' :
+                        p.state === 'failed' ? 'Error' : (p.state || 'Unknown'),
+                errorMsg: p.state === 'failed' && p.error ? ` (${p.error})` : '',
+                submittedAt: p.submittedAt || null
+            }))
+            .sort((a, b) => new Date(b.submittedAt || 0) - new Date(a.submittedAt || 0));
+
+        return c.json(itemsWithDates);
+    } catch (error) {
+        return c.json({ error: 'Failed to get progress list' }, 500);
     }
-    const allProgressSortedEntries = Object.entries(allProgressMap || {}).sort((a, b) => {
-        const dateA = new Date(a[1]?.submittedAt || 0);
-        const dateB = new Date(b[1]?.submittedAt || 0);
-        return dateB - dateA;
-    });
-    for (const item of allProgressSortedEntries) {
-        const progress = item[1];
-        if (progress && progress.url) {
-            let status = '';
-            let errorMsg = '';
-            if (progress.state === 'queued') {
-                status = 'Queued';
-            } else if (progress.state === 'processing') {
-                status = 'Processing';
-            } else if (progress.state === 'processed') {
-                status = 'Completed';
-            } else if (progress.state === 'failed') {
-                status = 'Error';
-                errorMsg = progress.error ? ' (' + progress.error + ')' : '';
-            } else {
-                status = progress.state || 'Unknown';
-            }
-            allServers.push({ url: progress.url, status, errorMsg });
+});
+
+// API endpoint to get server stats
+app.get('/api/server-stats', async (c) => {
+    try {
+        const serverStats = await c.env.INDEXED_SERVICES.get('__server_stats__', 'json') || {};
+        return c.json(serverStats);
+    } catch (error) {
+        return c.json({});
+    }
+});
+
+// Top secret endpoint to clear out the KV
+app.post('/api/top-secret-clear-kv-20250919', async (c) => {
+    let results = []
+    try {
+        // List all keys in the KV namespace
+        const listResult = await c.env.INDEXED_SERVICES.list();
+        const keys = listResult.keys.map(k => k.name);
+        let deleted = 0;
+        // Delete keys in batches of 100
+        for (let i = 0; i < keys.length; i += 100) {
+            const batch = keys.slice(i, i + 100);
+            await Promise.all(batch.map(key => c.env.INDEXED_SERVICES.delete(key)));
+            deleted += batch.length;
         }
+        results.push({ success: true, deleted, message: `Deleted ${deleted} keys from INDEXED_SERVICES.` });
+    } catch (err) {
+        results.push({ success: false, error: err.message || err.toString() });
     }
 
-    // Build all servers table
-    let allServersTable = '';
-    if (allServers.length > 0) {
-        allServersTable = '<table border="1" cellpadding="6" style="margin-top:24px;"><thead><tr><th>Server URL</th><th>Status</th></tr></thead><tbody>' +
-            allServers.map(s => '<tr><td><a href="' + s.url + '" target="_blank">' + s.url + '</a></td><td>' + s.status + (s.errorMsg ? '<span style="color:#721c24;">' + s.errorMsg + '</span>' : '') + '</td></tr>').join('') +
-            '</tbody></table>';
-    } else {
-        allServersTable = '<p>No servers have been submitted yet.</p>';
-    }
-    // Build indexed/failed servers table (unchanged)
-    let tableRows = Object.entries(serverStats).map(([baseUrl, stats]) => {
-        if (stats.status === 'error') {
-            return '<tr><td><a href="' + baseUrl + '" target="_blank">' + baseUrl + '</a></td><td style="color:#721c24;">Error: ' + stats.error + '</td><td>' + (stats.lastAttempted ? new Date(stats.lastAttempted).toLocaleString() : '') + '</td></tr>';
-        } else {
-            return '<tr><td><a href="' + baseUrl + '" target="_blank">' + baseUrl + '</a></td><td>' + stats.count + '</td><td>' + (stats.lastIndexed ? new Date(stats.lastIndexed).toLocaleString() : '') + '</td></tr>';
+    // Also do the same for PROGRESS_TRACKER
+    try {
+        const listResult = await c.env.PROGRESS_TRACKER.list();
+        const keys = listResult.keys.map(k => k.name);
+        let deleted = 0;
+        for (let i = 0; i < keys.length; i += 100) {
+            const batch = keys.slice(i, i + 100);
+            await Promise.all(batch.map(key => c.env.PROGRESS_TRACKER.delete(key)));
+            deleted += batch.length;
         }
-    }).join('');
-    const statsTable = '<table border="1" cellpadding="6" style="margin-top:24px;"><thead><tr><th>Server URL</th><th>Service Count / Error</th><th>Last Indexed / Attempted</th></tr></thead><tbody>' + tableRows + '</tbody></table>';
-    return c.html(`
-        <!DOCTYPE html>
-        <html lang="en">
-        <head>
-            <meta charset="UTF-8">
-            <meta name="viewport" content="width=device-width, initial-scale=1.0">
-            <title>Add More Services</title>
-            <style>
-                body { font-family: Arial, sans-serif; max-width: 800px; margin: 0 auto; padding: 20px; }
-                h1 { font-size: 1.5em; margin-bottom: 20px; }
-                .form-group { margin-bottom: 15px; }
-                label { display: block; margin-bottom: 5px; font-weight: bold; }
-                textarea { width: 100%; min-height: 80px; padding: 10px; border: 1px solid #ddd; border-radius: 4px; font-family: monospace; }
-                button { background: #28a745; color: white; padding: 10px 20px; border: none; border-radius: 4px; cursor: pointer; }
-                button:hover { background: #218838; }
-                .status { margin-top: 10px; }
-                .status.success { color: #155724; }
-                .status.error { color: #721c24; }
-                table { border-collapse: collapse; width: 100%; }
-                th, td { padding: 8px 12px; border: 1px solid #ddd; }
-                th { background: #f5f5f5; }
-            </style>
-        </head>
-        <body>
-            <button onclick="window.location.href='/'" style="background:#0066cc;color:white;padding:10px 20px;border:none;border-radius:4px;cursor:pointer;margin-bottom:20px;">← Back to Search</button>
-            <h1>Add More ArcGIS Services</h1>
-            <div class="form-group">
-                <label for="serviceUrls">ArcGIS REST Service URLs (one per line):</label>
-                <textarea id="serviceUrls" placeholder="https://services.arcgis.com/example/arcgis/rest/services/MyService/MapServer\nhttps://another.server.com/arcgis/rest/services/AnotherService/MapServer"></textarea>
-            </div>
-            <button onclick="submitServices()">Submit for Indexing</button>
-            <div id="status" class="status"></div>
-            <h2 style="margin-top:32px;">All Submitted Servers</h2>
-            ${allServersTable}
-            <h2 style="margin-top:32px;">Indexed & Failed Servers</h2>
-            ${statsTable}
-            <script>
-                async function submitServices() {
-                    console.log("submitServices called");
-                    const textarea = document.getElementById("serviceUrls");
-                    const statusDiv = document.getElementById("status");
-                    const urls = textarea.value.split(/\\r?\\n/).map(u => u.trim()).filter(u => u.length > 0);
-                    if (urls.length === 0) {
-                        statusDiv.innerHTML = "<div class=\\"error\\">Please enter at least one valid URL</div>";
-                        return;
-                    }
-                    let successCount = 0, failCount = 0, failList = [];
-                    for (const url of urls) {
-                        try {
-                            const response = await fetch("/api/submit", {
-                                method: "POST",
-                                headers: { "Content-Type": "application/json" },
-                                body: JSON.stringify({ url })
-                            });
-                            const result = await response.json();
-                            if (response.ok) {
-                                successCount++;
-                            } else {
-                                failCount++;
-                                failList.push(url + ": " + (result.error || "Unknown error"));
-                            }
-                        } catch (error) {
-                            failCount++;
-                            failList.push(url + ": Network error");
-                        }
-                    }
-                    let msg = "<div class=\\"success\\">" + successCount + " submitted successfully.</div>";
-                    if (failCount > 0) {
-                        msg += "<div class=\\"error\\">" + failCount + " failed:<br>" + failList.join("<br>") + "</div>";
-                    }
-                    statusDiv.innerHTML = msg;
-                    textarea.value = "";
-                }
-            </script>
-        </body>
-        </html>
-    `);
+        results.push({ success: true, deleted, message: `Deleted ${deleted} keys from PROGRESS_TRACKER.` });
+    } catch (err) {
+        results.push({ success: false, error: err.message || err.toString() });
+    }
+
+    return c.json({ results });
 });
 
 export default {

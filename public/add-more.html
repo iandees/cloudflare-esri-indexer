@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Add More Services - ArcGIS Service Indexer</title>
+    <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+    <button class="btn-back" onclick="window.location.href='/'">← Back to Search</button>
+    
+    <h1>Add More ArcGIS Services</h1>
+    
+    <div class="form-group">
+        <label for="serviceUrls">ArcGIS REST Service URLs (one per line):</label>
+        <textarea id="serviceUrls" placeholder="https://services.arcgis.com/example/arcgis/rest/services/MyService/MapServer
+https://another.server.com/arcgis/rest/services/AnotherService/MapServer"></textarea>
+    </div>
+    <button class="btn-success" onclick="submitServices()">Submit for Indexing</button>
+    <div id="status"></div>
+    
+    <h2>All Submitted Servers</h2>
+    <div id="allServersTable">
+        <p><span class="loading"></span>Loading...</p>
+    </div>
+    
+    <h2>Indexed & Failed Servers</h2>
+    <div id="serverStatsTable">
+        <p><span class="loading"></span>Loading...</p>
+    </div>
+
+    <script>
+        // Load data on page load
+        document.addEventListener('DOMContentLoaded', () => {
+            loadAllServers();
+            loadServerStats();
+        });
+
+        async function submitServices() {
+            const textarea = document.getElementById('serviceUrls');
+            const statusDiv = document.getElementById('status');
+            const urls = textarea.value.split(/\r?\n/).map(u => u.trim()).filter(u => u.length > 0);
+            
+            if (urls.length === 0) {
+                statusDiv.innerHTML = '<div class="status error">Please enter at least one valid URL</div>';
+                return;
+            }
+            
+            statusDiv.innerHTML = '<div class="status processing"><span class="loading"></span>Submitting...</div>';
+            
+            let successCount = 0;
+            let failCount = 0;
+            let failList = [];
+            
+            for (const url of urls) {
+                try {
+                    const response = await fetch('/api/submit', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ url })
+                    });
+                    const result = await response.json();
+                    if (response.ok) {
+                        successCount++;
+                    } else {
+                        failCount++;
+                        failList.push(url + ': ' + (result.error || 'Unknown error'));
+                    }
+                } catch (error) {
+                    failCount++;
+                    failList.push(url + ': Network error');
+                }
+            }
+            
+            let msg = `<div class="status success">${successCount} submitted successfully.</div>`;
+            if (failCount > 0) {
+                msg += `<div class="status error">${failCount} failed:<br>${failList.join('<br>')}</div>`;
+            }
+            statusDiv.innerHTML = msg;
+            textarea.value = '';
+            
+            // Refresh the servers list
+            loadAllServers();
+        }
+
+        async function loadAllServers() {
+            const container = document.getElementById('allServersTable');
+            try {
+                const response = await fetch('/api/progress-list');
+                const allServers = await response.json();
+                
+                if (allServers.length === 0) {
+                    container.innerHTML = '<div class="empty-state"><p>No servers have been submitted yet.</p></div>';
+                    return;
+                }
+                
+                const rows = allServers.map(s => {
+                    let statusClass = '';
+                    if (s.status === 'Completed') statusClass = 'color: var(--success-text)';
+                    else if (s.status === 'Error') statusClass = 'color: var(--error-text)';
+                    else if (s.status === 'Processing') statusClass = 'color: #856404';
+                    
+                    return `<tr>
+                        <td><a href="${escapeHtml(s.url)}" target="_blank">${escapeHtml(s.url)}</a></td>
+                        <td style="${statusClass}">${s.status}${s.errorMsg ? ' <span style="color: var(--error-text)">' + escapeHtml(s.errorMsg) + '</span>' : ''}</td>
+                    </tr>`;
+                }).join('');
+                
+                container.innerHTML = `
+                    <table>
+                        <thead>
+                            <tr><th>Server URL</th><th>Status</th></tr>
+                        </thead>
+                        <tbody>${rows}</tbody>
+                    </table>
+                `;
+            } catch (error) {
+                container.innerHTML = '<div class="status error">Failed to load servers list.</div>';
+            }
+        }
+
+        async function loadServerStats() {
+            const container = document.getElementById('serverStatsTable');
+            try {
+                const response = await fetch('/api/server-stats');
+                const serverStats = await response.json();
+                
+                const entries = Object.entries(serverStats);
+                if (entries.length === 0) {
+                    container.innerHTML = '<div class="empty-state"><p>No servers have been indexed yet.</p></div>';
+                    return;
+                }
+                
+                const rows = entries.map(([baseUrl, stats]) => {
+                    if (stats.status === 'error') {
+                        return `<tr>
+                            <td><a href="${escapeHtml(baseUrl)}" target="_blank">${escapeHtml(baseUrl)}</a></td>
+                            <td style="color: var(--error-text)">Error: ${escapeHtml(stats.error || 'Unknown')}</td>
+                            <td>${stats.lastAttempted ? new Date(stats.lastAttempted).toLocaleString() : ''}</td>
+                        </tr>`;
+                    } else {
+                        return `<tr>
+                            <td><a href="${escapeHtml(baseUrl)}" target="_blank">${escapeHtml(baseUrl)}</a></td>
+                            <td>${stats.count} services</td>
+                            <td>${stats.lastIndexed ? new Date(stats.lastIndexed).toLocaleString() : ''}</td>
+                        </tr>`;
+                    }
+                }).join('');
+                
+                container.innerHTML = `
+                    <table>
+                        <thead>
+                            <tr><th>Server URL</th><th>Service Count / Error</th><th>Last Indexed / Attempted</th></tr>
+                        </thead>
+                        <tbody>${rows}</tbody>
+                    </table>
+                `;
+            } catch (error) {
+                container.innerHTML = '<div class="status error">Failed to load server stats.</div>';
+            }
+        }
+
+        function escapeHtml(text) {
+            const div = document.createElement('div');
+            div.textContent = text;
+            return div.innerHTML;
+        }
+    </script>
+</body>
+</html>
