@@ -1,6 +1,7 @@
 import { submitServers, listServers, retryServer } from './api.js';
 
 const SERVERS_POLL_INTERVAL_MS = 5000;
+const expandedErrorIds = new Set();
 
 export function initManageView() {
   document.getElementById('submitForm').addEventListener('submit', onSubmit);
@@ -42,6 +43,17 @@ async function loadServers() {
     tbody.querySelectorAll('.retry-button').forEach((btn) => {
       btn.addEventListener('click', () => onRetry(btn.dataset.id));
     });
+    tbody.querySelectorAll('.error-toggle').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = Number(btn.dataset.id);
+        if (expandedErrorIds.has(id)) {
+          expandedErrorIds.delete(id);
+        } else {
+          expandedErrorIds.add(id);
+        }
+        loadServers();
+      });
+    });
   } catch (err) {
     tbody.innerHTML = `<tr><td colspan="5">Failed to load: ${escapeHtml(err.message)}</td></tr>`;
   }
@@ -55,14 +67,31 @@ function rowHtml(server) {
   } else if (server.status === 'done') {
     retryBtn = `<button class="retry-button" data-id="${server.id}">Re-crawl</button>`;
   }
+
+  const errorToggle = errorCount
+    ? ` (<button class="error-toggle" data-id="${server.id}">${errorCount} error${errorCount === 1 ? '' : 's'}</button>)`
+    : '';
+
+  const expanded = expandedErrorIds.has(server.id);
+  const errorDetailRow = (expanded && errorCount) ? `
+    <tr class="error-detail-row">
+      <td colspan="5">
+        <ul class="error-detail-list">
+          ${server.crawl_errors.map((e) => `<li><span class="error-detail-url">${escapeHtml(e.url)}</span> — ${escapeHtml(e.reason)}</li>`).join('')}
+        </ul>
+      </td>
+    </tr>
+  ` : '';
+
   return `
     <tr>
       <td><a href="${escapeHtml(server.base_url)}" target="_blank" rel="noopener">${escapeHtml(server.base_url)}</a></td>
-      <td><span class="status-badge ${server.status}">${server.status}</span>${errorCount ? ` (${errorCount} errors)` : ''}</td>
+      <td><span class="status-badge ${server.status}">${server.status}</span>${errorToggle}</td>
       <td>${server.service_count ?? 0}</td>
       <td>${server.last_crawled_at ? new Date(server.last_crawled_at).toLocaleString() : '—'}</td>
       <td>${retryBtn}</td>
     </tr>
+    ${errorDetailRow}
   `;
 }
 
