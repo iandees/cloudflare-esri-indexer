@@ -2296,9 +2296,12 @@ function renderResults(container, results) {
 }
 
 function escapeHtml(text) {
-  const div = document.createElement('div');
-  div.textContent = text ?? '';
-  return div.innerHTML;
+  return String(text ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
 }
 ```
 
@@ -2307,9 +2310,12 @@ function escapeHtml(text) {
 ```js
 import { submitServers, listServers, retryServer } from './api.js';
 
+const SERVERS_POLL_INTERVAL_MS = 5000;
+
 export function initManageView() {
   document.getElementById('submitForm').addEventListener('submit', onSubmit);
   loadServers();
+  setInterval(loadServers, SERVERS_POLL_INTERVAL_MS);
 }
 
 async function onSubmit(event) {
@@ -2373,9 +2379,12 @@ async function onRetry(id) {
 }
 
 function escapeHtml(text) {
-  const div = document.createElement('div');
-  div.textContent = text ?? '';
-  return div.innerHTML;
+  return String(text ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
 }
 ```
 
