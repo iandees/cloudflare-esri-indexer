@@ -1125,9 +1125,11 @@ git commit -m "Capture and reproject layer footprints during crawling"
 In the `<head>`, after the existing `<link rel="stylesheet" href="/styles.css">` line, add:
 
 ```html
-    <link href="https://unpkg.com/maplibre-gl@6.1.0/dist/maplibre-gl.css" rel="stylesheet">
-    <script src="https://unpkg.com/maplibre-gl@6.1.0/dist/maplibre-gl.js"></script>
+    <link href="https://unpkg.com/maplibre-gl@5.24.0/dist/maplibre-gl.css" rel="stylesheet">
+    <script src="https://unpkg.com/maplibre-gl@5.24.0/dist/maplibre-gl.js"></script>
 ```
+
+Pinned to `5.24.0` (latest 5.x), not the newer `6.x` line: MapLibre GL JS dropped its UMD/global bundle starting in v6.0.0 (`dist/` only ships `.mjs` ESM files) — this project has no bundler and loads everything via plain `<script src>` tags expecting a global `maplibregl`, which only the 5.x (and earlier) UMD build provides. The `Map`/`NavigationControl`/`getBounds()`/GeoJSON source-layer API used below is stable across 4.x/5.x/6.x — only the build/packaging format differs.
 
 In the `#view-search` section, after the closing `</div>` of `.search-bar` and before `<div id="searchResults" class="results"></div>`, add:
 
