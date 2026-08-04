@@ -40,6 +40,8 @@ describe('GET /search', () => {
     const body = await res.json();
     expect(body).toHaveLength(1);
     expect(body[0].matchingLayers).toContain('Parcel Boundaries');
+    expect(body[0].layerCount).toBe(1);
+    expect(body[0].sampleLayerNames).toEqual(['Parcel Boundaries']);
   });
 
   it('applies the type filter', async () => {
