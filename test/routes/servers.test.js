@@ -22,14 +22,15 @@ describe('POST /servers', () => {
 
     expect(res.status).toBe(200);
     const body = await res.json();
-    expect(body.results).toEqual([{ url: 'https://host/rest/services/Foo/MapServer', status: 'queued' }]);
+    expect(body.results).toEqual([{ url: 'https://host/rest/services', status: 'queued' }]);
     expect(env.ARCGIS_QUEUE.send).toHaveBeenCalledWith(
-      expect.objectContaining({ baseUrl: 'https://host/rest/services/Foo/MapServer' })
+      expect.objectContaining({ baseUrl: 'https://host/rest/services' })
     );
   });
 
   it('reports a duplicate without re-enqueuing', async () => {
     const url = 'https://host/rest/services/Foo/MapServer';
+    const resolvedUrl = 'https://host/rest/services';
     await serversRouter.request('/servers', {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ urls: [url] })
     }, env);
@@ -40,7 +41,7 @@ describe('POST /servers', () => {
     }, env);
 
     const body = await res.json();
-    expect(body.results).toEqual([{ url, status: 'duplicate' }]);
+    expect(body.results).toEqual([{ url: resolvedUrl, status: 'duplicate' }]);
     expect(env.ARCGIS_QUEUE.send).not.toHaveBeenCalled();
   });
 
@@ -73,12 +74,54 @@ describe('POST /servers', () => {
     }, env);
 
     const body = await res.json();
-    expect(body.results).toEqual([{ url: 'https://host/rest/services/Foo/MapServer', status: 'error' }]);
+    expect(body.results).toEqual([{ url: 'https://host/rest/services', status: 'error' }]);
 
     const listRes = await serversRouter.request('/servers', {}, env);
     const [server] = await listRes.json();
     expect(server.status).toBe('error');
     expect(server.error).toContain('queue unavailable');
+  });
+
+  it('resolves a specific service URL to the site root before storing/enqueuing it', async () => {
+    const res = await serversRouter.request('/servers', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ urls: ['https://host/rest/services/Foo/MapServer'] })
+    }, env);
+
+    const body = await res.json();
+    expect(body.results).toEqual([{ url: 'https://host/rest/services', status: 'queued' }]);
+    expect(env.ARCGIS_QUEUE.send).toHaveBeenCalledWith(
+      expect.objectContaining({ baseUrl: 'https://host/rest/services' })
+    );
+  });
+
+  it('resolves a specific layer URL to the site root before storing/enqueuing it', async () => {
+    const res = await serversRouter.request('/servers', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ urls: ['https://host/rest/services/Foo/MapServer/0'] })
+    }, env);
+
+    const body = await res.json();
+    expect(body.results).toEqual([{ url: 'https://host/rest/services', status: 'queued' }]);
+  });
+
+  it('dedups two different resource URLs from the same site to one server row', async () => {
+    await serversRouter.request('/servers', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ urls: ['https://host/rest/services/Foo/MapServer'] })
+    }, env);
+    env.ARCGIS_QUEUE.send.mockClear();
+
+    const res = await serversRouter.request('/servers', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ urls: ['https://host/rest/services/Bar/FeatureServer/2'] })
+    }, env);
+
+    const body = await res.json();
+    expect(body.results).toEqual([{ url: 'https://host/rest/services', status: 'duplicate' }]);
+    expect(env.ARCGIS_QUEUE.send).not.toHaveBeenCalled();
   });
 });
 
@@ -92,7 +135,7 @@ describe('GET /servers', () => {
     const res = await serversRouter.request('/servers', {}, env);
     const body = await res.json();
     expect(body).toHaveLength(1);
-    expect(body[0].base_url).toBe('https://host/rest/services/Foo/MapServer');
+    expect(body[0].base_url).toBe('https://host/rest/services');
   });
 });
 
@@ -118,7 +161,7 @@ describe('POST /servers/:id/retry', () => {
     const body = await res.json();
     expect(body.status).toBe('queued');
     expect(env.ARCGIS_QUEUE.send).toHaveBeenCalledWith(
-      expect.objectContaining({ serverId: server.id, baseUrl: 'https://host/rest/services/Foo/MapServer' })
+      expect.objectContaining({ serverId: server.id, baseUrl: 'https://host/rest/services' })
     );
     expect(results).toBeDefined();
   });
@@ -131,6 +174,7 @@ describe('POST /servers/:id/retry', () => {
     await submitRes.json();
     const listRes = await serversRouter.request('/servers', {}, env);
     const [server] = await listRes.json();
+    expect(server.base_url).toBe('https://host/rest/services');
 
     env.ARCGIS_QUEUE.send.mockRejectedValueOnce(new Error('queue unavailable'));
     const res = await serversRouter.request(`/servers/${server.id}/retry`, { method: 'POST' }, env);

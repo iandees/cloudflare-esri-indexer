@@ -1,5 +1,6 @@
 import { Hono } from 'hono';
 import { submitServer, listServers, retryServer, getServer, updateServerStatus } from '../db.js';
+import { getArcGISBaseUrl } from '../arcgis.js';
 
 const router = new Hono();
 
@@ -26,11 +27,13 @@ router.post('/servers', async (c) => {
       continue;
     }
 
-    const { id, status } = await submitServer(c.env.DB, url, submittedAt);
+    const resolvedUrl = getArcGISBaseUrl(url) || url;
+
+    const { id, status } = await submitServer(c.env.DB, resolvedUrl, submittedAt);
     let finalStatus = status;
     if (status === 'queued') {
       try {
-        await c.env.ARCGIS_QUEUE.send({ serverId: id, baseUrl: url });
+        await c.env.ARCGIS_QUEUE.send({ serverId: id, baseUrl: resolvedUrl });
       } catch (err) {
         await updateServerStatus(c.env.DB, id, {
           status: 'error',
@@ -39,7 +42,7 @@ router.post('/servers', async (c) => {
         finalStatus = 'error';
       }
     }
-    results.push({ url, status: finalStatus });
+    results.push({ url: resolvedUrl, status: finalStatus });
   }
 
   return c.json({ results });
