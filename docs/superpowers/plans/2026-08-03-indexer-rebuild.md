@@ -18,6 +18,7 @@
 - **Node version workaround (critical, every shell command):** this environment's default shell resolves `node`/`npm`/`npx` to an ancient, incompatible Node 10.24.1 — this project's tooling (Wrangler 4, workerd, `@cloudflare/vitest-pool-workers`) requires Node ≥22, and a compatible version (v22.23.2) is already installed via nvm but not reliably selected by ambient shell config. Before running **any** `node`/`npm`/`npx`/`wrangler` command, prefix it in the same shell invocation with:
   `export PATH="$HOME/.nvm/versions/node/v22.23.2/bin:$PATH" && <command>`
   e.g. `export PATH="$HOME/.nvm/versions/node/v22.23.2/bin:$PATH" && npm test`. Do not rely on a separate `export` in an earlier command — shell state does not persist between tool calls, so the prefix is required on every single invocation.
+- **`vi.mock()` limitation (discovered in Task 8):** under this project's `@cloudflare/vitest-pool-workers` version, `vi.mock('../src/foo.js', ...)` does not intercept a module once it becomes part of the module graph reachable from wrangler's `main` entry-point (`src/index.js`). Any test needing to mock a module reachable from `src/index.js` must use `vi.spyOn(moduleNamespace, 'exportName')` on the imported `* as` namespace object instead — ES module bindings are live, so spying on the namespace object is visible to every importer regardless of resolution path. `test/crawler.test.js` and `test/queue.test.js` already use this pattern; follow it for any new test that needs to mock a module reachable from `main`.
 
 ---
 
@@ -1149,27 +1150,26 @@ Create `test/crawler.test.js`:
 
 ```js
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-
-vi.mock('../src/arcgis.js', async (importOriginal) => {
-  const actual = await importOriginal();
-  return { ...actual, fetchArcGISJson: vi.fn() };
-});
-
-vi.mock('../src/db.js', () => ({
-  updateServerStatus: vi.fn(),
-  upsertService: vi.fn().mockResolvedValue(1),
-  upsertLayers: vi.fn()
-}));
-
-import { fetchArcGISJson } from '../src/arcgis.js';
-import { updateServerStatus, upsertService, upsertLayers } from '../src/db.js';
+import * as arcgisModule from '../src/arcgis.js';
+import * as dbModule from '../src/db.js';
 import { crawlServer } from '../src/crawler.js';
 
 const env = { DB: {} };
 const ROOT = 'https://host/rest/services';
 
+// `vi.mock()` does not intercept a module once it's part of the module graph
+// reachable from wrangler's `main` entry-point under @cloudflare/vitest-pool-workers
+// (src/crawler.js becomes reachable from src/index.js in Task 8). Spying on the live
+// module namespace object works instead, since ES module bindings are shared/live
+// across every import site regardless of resolution path.
+let fetchArcGISJson, updateServerStatus, upsertService, upsertLayers;
+
 beforeEach(() => {
-  vi.clearAllMocks();
+  vi.restoreAllMocks();
+  fetchArcGISJson = vi.spyOn(arcgisModule, 'fetchArcGISJson');
+  updateServerStatus = vi.spyOn(dbModule, 'updateServerStatus').mockResolvedValue(undefined);
+  upsertService = vi.spyOn(dbModule, 'upsertService').mockResolvedValue(1);
+  upsertLayers = vi.spyOn(dbModule, 'upsertLayers').mockResolvedValue(undefined);
 });
 
 describe('crawlServer — single service URL', () => {
@@ -1856,14 +1856,11 @@ Create `test/queue.test.js`:
 
 ```js
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-
-vi.mock('../src/crawler.js', () => ({ crawlServer: vi.fn() }));
-
-import { crawlServer } from '../src/crawler.js';
+import * as crawlerModule from '../src/crawler.js';
 import worker from '../src/index.js';
 
 beforeEach(() => {
-  vi.clearAllMocks();
+  vi.restoreAllMocks();
 });
 
 function makeMessage(body) {
@@ -1872,7 +1869,7 @@ function makeMessage(body) {
 
 describe('queue consumer', () => {
   it('crawls the server for each message and acks on success', async () => {
-    crawlServer.mockResolvedValue(undefined);
+    const crawlServer = vi.spyOn(crawlerModule, 'crawlServer').mockResolvedValue(undefined);
     const message = makeMessage({ serverId: 1, baseUrl: 'https://host/rest/services/Foo/MapServer' });
 
     await worker.queue({ messages: [message] }, { DB: {} });
@@ -1883,7 +1880,7 @@ describe('queue consumer', () => {
   });
 
   it('retries the message if crawlServer throws unexpectedly', async () => {
-    crawlServer.mockRejectedValue(new Error('D1 unavailable'));
+    vi.spyOn(crawlerModule, 'crawlServer').mockRejectedValue(new Error('D1 unavailable'));
     const message = makeMessage({ serverId: 1, baseUrl: 'https://host/rest/services/Foo/MapServer' });
 
     await worker.queue({ messages: [message] }, { DB: {} });
