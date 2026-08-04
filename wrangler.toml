@@ -3,11 +3,9 @@ main = "src/index.js"
 compatibility_date = "2024-09-23"
 compatibility_flags = ["nodejs_compat"]
 
-# Serve static assets from public folder
 [assets]
 directory = "public"
 
-# Queue for processing ArcGIS URLs
 [[queues.producers]]
 queue = "arcgis-processing-queue"
 binding = "ARCGIS_QUEUE"
@@ -17,18 +15,14 @@ queue = "arcgis-processing-queue"
 max_batch_size = 1
 max_batch_timeout = 30
 max_retries = 3
+max_concurrency = 5
 dead_letter_queue = "arcgis-dlq"
 
-# KV namespace for storing indexed data
-[[kv_namespaces]]
-binding = "INDEXED_SERVICES"
-id = "e6d3e001eb3a443fbb44e724b2d7c8a7"
+[[d1_databases]]
+binding = "DB"
+database_name = "arcgis-index"
+database_id = "23f2eedc-5599-4a2a-88fb-1d6f4c148915"
 
-[[kv_namespaces]]
-binding = "PROGRESS_TRACKER"
-id = "6d7201531e46432aa2597230df0a0440"
-
-# Environment variables
 [vars]
 ENVIRONMENT = "development"
 
