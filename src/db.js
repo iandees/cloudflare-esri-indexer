@@ -2,24 +2,27 @@ function toMatchQuery(query) {
   return '"' + query.replace(/"/g, '""') + '"';
 }
 
-export async function submitServer(db, baseUrl, submittedAt) {
+export async function submitServer(db, baseUrl, submittedAt, name = null) {
   const inserted = await db.prepare(
-    `INSERT INTO servers (base_url, status, submitted_at) VALUES (?1, 'queued', ?2)
+    `INSERT INTO servers (base_url, status, submitted_at, name) VALUES (?1, 'queued', ?2, ?3)
      ON CONFLICT(base_url) DO NOTHING
      RETURNING id`
-  ).bind(baseUrl, submittedAt).first();
+  ).bind(baseUrl, submittedAt, name).first();
 
   if (inserted) {
     return { id: inserted.id, status: 'queued' };
   }
 
   const existing = await db.prepare('SELECT id FROM servers WHERE base_url = ?1').bind(baseUrl).first();
+  if (name) {
+    await db.prepare('UPDATE servers SET name = ?1 WHERE id = ?2').bind(name, existing.id).run();
+  }
   return { id: existing.id, status: 'duplicate' };
 }
 
 export async function listServers(db) {
   const { results } = await db.prepare(
-    `SELECT id, base_url, status, error, crawl_errors, submitted_at, last_crawled_at, service_count
+    `SELECT id, base_url, name, status, error, crawl_errors, submitted_at, last_crawled_at, service_count
      FROM servers ORDER BY submitted_at DESC`
   ).all();
 
@@ -31,7 +34,7 @@ export async function listServers(db) {
 
 export async function getServer(db, id) {
   return db.prepare(
-    `SELECT id, base_url, status, error, crawl_errors, submitted_at, last_crawled_at, service_count
+    `SELECT id, base_url, name, status, error, crawl_errors, submitted_at, last_crawled_at, service_count
      FROM servers WHERE id = ?1`
   ).bind(id).first();
 }
@@ -172,12 +175,18 @@ export async function upsertLayers(db, serviceId, layers) {
   await db.batch(statements);
 }
 
-export async function search(db, query, typeFilter, bbox) {
+export async function search(db, query, typeFilter, bbox, serverFilter) {
   const typeFilterJson = typeFilter && typeFilter.length > 0 ? JSON.stringify(typeFilter) : null;
   const bboxXmin = bbox ? bbox.xmin : null;
   const bboxXmax = bbox ? bbox.xmax : null;
   const bboxYmin = bbox ? bbox.ymin : null;
   const bboxYmax = bbox ? bbox.ymax : null;
+
+  let serverId = null;
+  if (serverFilter) {
+    const server = await db.prepare('SELECT id FROM servers WHERE base_url = ?1').bind(serverFilter).first();
+    serverId = server ? server.id : -1;
+  }
 
   if (query) {
     const { results } = await db.prepare(`
@@ -195,9 +204,10 @@ export async function search(db, query, typeFilter, bbox) {
             s.bbox_xmax >= ?3 AND s.bbox_xmin <= ?4 AND s.bbox_ymax >= ?5 AND s.bbox_ymin <= ?6
           )
         )
+        AND (?7 IS NULL OR s.server_id = ?7)
       ORDER BY bm25(search_fts)
       LIMIT 200
-    `).bind(toMatchQuery(query), typeFilterJson, bboxXmin, bboxXmax, bboxYmin, bboxYmax).all();
+    `).bind(toMatchQuery(query), typeFilterJson, bboxXmin, bboxXmax, bboxYmin, bboxYmax, serverId).all();
 
     const grouped = new Map();
     for (const row of results) {
@@ -219,17 +229,22 @@ export async function search(db, query, typeFilter, bbox) {
     return [...grouped.values()];
   }
 
-  if (bbox) {
+  if (bbox || serverId !== null) {
     const { results } = await db.prepare(`
       SELECT url, name, service_identifier, service_type, indexed_at,
              bbox_xmin, bbox_ymin, bbox_xmax, bbox_ymax
       FROM services
-      WHERE bbox_xmax IS NOT NULL AND bbox_xmin IS NOT NULL AND
-            bbox_ymax IS NOT NULL AND bbox_ymin IS NOT NULL AND
-            bbox_xmax >= ?1 AND bbox_xmin <= ?2 AND bbox_ymax >= ?3 AND bbox_ymin <= ?4
+      WHERE (
+              ?1 IS NULL OR (
+                bbox_xmax IS NOT NULL AND bbox_xmin IS NOT NULL AND
+                bbox_ymax IS NOT NULL AND bbox_ymin IS NOT NULL AND
+                bbox_xmax >= ?1 AND bbox_xmin <= ?2 AND bbox_ymax >= ?3 AND bbox_ymin <= ?4
+              )
+            )
         AND (?5 IS NULL OR lower(service_type) IN (SELECT value FROM json_each(?5)))
+        AND (?6 IS NULL OR server_id = ?6)
       LIMIT 200
-    `).bind(bboxXmin, bboxXmax, bboxYmin, bboxYmax, typeFilterJson).all();
+    `).bind(bboxXmin, bboxXmax, bboxYmin, bboxYmax, typeFilterJson, serverId).all();
 
     return results.map((row) => ({
       url: row.url,

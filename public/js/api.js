@@ -11,11 +11,12 @@ export function getStats() {
   return request('/api/stats');
 }
 
-export function searchServices(query, types, bbox) {
+export function searchServices(query, types, bbox, serverFilter) {
   const params = new URLSearchParams();
   if (query) params.set('q', query);
   if (types.length > 0) params.set('type', types.join(','));
   if (bbox) params.set('bbox', `${bbox.xmin},${bbox.ymin},${bbox.xmax},${bbox.ymax}`);
+  if (serverFilter) params.set('server', serverFilter);
   return request(`/api/search?${params.toString()}`);
 }
 

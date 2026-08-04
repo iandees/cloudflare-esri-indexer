@@ -72,6 +72,36 @@ describe('listServers / getServer / updateServerStatus / retryServer', () => {
   });
 });
 
+describe('submitServer with a name', () => {
+  it('stores the name on a fresh submission', async () => {
+    const { id } = await submitServer(env.DB, 'https://host/rest/services', '2026-01-01T00:00:00Z', 'Example County GIS');
+    const server = await getServer(env.DB, id);
+    expect(server.name).toBe('Example County GIS');
+  });
+
+  it('updates the name on a duplicate submission when a new name is provided', async () => {
+    const first = await submitServer(env.DB, 'https://host/rest/services', '2026-01-01T00:00:00Z', 'Old Name');
+    const second = await submitServer(env.DB, 'https://host/rest/services', '2026-01-02T00:00:00Z', 'New Name');
+    expect(second.status).toBe('duplicate');
+    expect(second.id).toBe(first.id);
+    const server = await getServer(env.DB, first.id);
+    expect(server.name).toBe('New Name');
+  });
+
+  it('leaves an existing name untouched when a duplicate submission has no name', async () => {
+    const first = await submitServer(env.DB, 'https://host/rest/services', '2026-01-01T00:00:00Z', 'Keep Me');
+    await submitServer(env.DB, 'https://host/rest/services', '2026-01-02T00:00:00Z', null);
+    const server = await getServer(env.DB, first.id);
+    expect(server.name).toBe('Keep Me');
+  });
+
+  it('leaves name null when never provided', async () => {
+    const { id } = await submitServer(env.DB, 'https://host/rest/services', '2026-01-01T00:00:00Z');
+    const server = await getServer(env.DB, id);
+    expect(server.name).toBe(null);
+  });
+});
+
 describe('upsertService / upsertLayers / search', () => {
   it('makes a service and its layers searchable', async () => {
     const { id: serverId } = await submitServer(env.DB, 'https://host/rest/services', '2026-01-01T00:00:00Z');
@@ -336,6 +366,71 @@ describe('upsertService / upsertLayers / search', () => {
 
     const outOfBbox = await search(env.DB, 'Parcel', null, { xmin: 10, ymin: 10, xmax: 11, ymax: 11 });
     expect(outOfBbox).toHaveLength(0);
+  });
+
+  it('filters by server when serverFilter is given, with no text query', async () => {
+    const { id: serverAId } = await submitServer(env.DB, 'https://host-a/rest/services', '2026-01-01T00:00:00Z');
+    const serviceAId = await upsertService(env.DB, {
+      serverId: serverAId, url: 'https://host-a/rest/services/Foo/MapServer', name: 'Foo',
+      mapname: 'Foo', serviceIdentifier: 'Foo', serviceType: 'MapServer',
+      description: '', serviceDescription: '', docTitle: null, docSubject: null,
+      docCategory: null, docKeywords: null, currentVersion: '12', capabilities: '',
+      spatialReference: null, extent: null, authRequired: false, indexedAt: '2026-01-01T02:00:00Z'
+    });
+    await upsertLayers(env.DB, serviceAId, []);
+
+    const { id: serverBId } = await submitServer(env.DB, 'https://host-b/rest/services', '2026-01-01T00:00:00Z');
+    await upsertService(env.DB, {
+      serverId: serverBId, url: 'https://host-b/rest/services/Bar/MapServer', name: 'Bar',
+      mapname: 'Bar', serviceIdentifier: 'Bar', serviceType: 'MapServer',
+      description: '', serviceDescription: '', docTitle: null, docSubject: null,
+      docCategory: null, docKeywords: null, currentVersion: '12', capabilities: '',
+      spatialReference: null, extent: null, authRequired: false, indexedAt: '2026-01-01T02:00:00Z'
+    });
+
+    const results = await search(env.DB, null, null, null, 'https://host-a/rest/services');
+    expect(results).toHaveLength(1);
+    expect(results[0].url).toBe('https://host-a/rest/services/Foo/MapServer');
+  });
+
+  it('returns no results for a server filter that matches no known server', async () => {
+    const { id: serverId } = await submitServer(env.DB, 'https://host/rest/services', '2026-01-01T00:00:00Z');
+    await upsertService(env.DB, {
+      serverId, url: 'https://host/rest/services/Foo/MapServer', name: 'Foo',
+      mapname: 'Foo', serviceIdentifier: 'Foo', serviceType: 'MapServer',
+      description: '', serviceDescription: '', docTitle: null, docSubject: null,
+      docCategory: null, docKeywords: null, currentVersion: '12', capabilities: '',
+      spatialReference: null, extent: null, authRequired: false, indexedAt: '2026-01-01T02:00:00Z'
+    });
+
+    const results = await search(env.DB, null, null, null, 'https://nonexistent/rest/services');
+    expect(results).toHaveLength(0);
+  });
+
+  it('combines a text query with a server filter', async () => {
+    const { id: serverAId } = await submitServer(env.DB, 'https://host-a/rest/services', '2026-01-01T00:00:00Z');
+    const serviceAId = await upsertService(env.DB, {
+      serverId: serverAId, url: 'https://host-a/rest/services/Parcel/MapServer', name: 'Parcel',
+      mapname: 'Parcel', serviceIdentifier: 'Parcel', serviceType: 'MapServer',
+      description: '', serviceDescription: '', docTitle: null, docSubject: null,
+      docCategory: null, docKeywords: null, currentVersion: '12', capabilities: '',
+      spatialReference: null, extent: null, authRequired: false, indexedAt: '2026-01-01T02:00:00Z'
+    });
+    await upsertLayers(env.DB, serviceAId, []);
+
+    const { id: serverBId } = await submitServer(env.DB, 'https://host-b/rest/services', '2026-01-01T00:00:00Z');
+    const serviceBId = await upsertService(env.DB, {
+      serverId: serverBId, url: 'https://host-b/rest/services/Parcel/MapServer', name: 'Parcel',
+      mapname: 'Parcel', serviceIdentifier: 'Parcel', serviceType: 'MapServer',
+      description: '', serviceDescription: '', docTitle: null, docSubject: null,
+      docCategory: null, docKeywords: null, currentVersion: '12', capabilities: '',
+      spatialReference: null, extent: null, authRequired: false, indexedAt: '2026-01-01T02:00:00Z'
+    });
+    await upsertLayers(env.DB, serviceBId, []);
+
+    const results = await search(env.DB, 'Parcel', null, null, 'https://host-a/rest/services');
+    expect(results).toHaveLength(1);
+    expect(results[0].url).toBe('https://host-a/rest/services/Parcel/MapServer');
   });
 });
 

@@ -76,6 +76,21 @@ describe('GET /search with bbox', () => {
   });
 });
 
+describe('GET /search with server filter', () => {
+  it('does not short-circuit to [] when only server is given', async () => {
+    await seedService();
+    const res = await searchRouter.request(`/search?server=${encodeURIComponent('https://host/rest/services')}`, {}, env);
+    const body = await res.json();
+    expect(body).toHaveLength(1);
+  });
+
+  it('returns [] for a server filter matching no known server', async () => {
+    await seedService();
+    const res = await searchRouter.request(`/search?server=${encodeURIComponent('https://nonexistent/rest/services')}`, {}, env);
+    expect(await res.json()).toEqual([]);
+  });
+});
+
 describe('GET /services/:id', () => {
   it('returns 404 for an unknown id', async () => {
     const res = await searchRouter.request('/services/999999', {}, env);

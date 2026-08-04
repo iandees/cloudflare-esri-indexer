@@ -8,6 +8,7 @@ router.get('/search', async (c) => {
   const typeParam = c.req.query('type');
   const typeFilter = typeParam ? typeParam.split(',').map((t) => t.trim().toLowerCase()) : null;
   const bboxParam = c.req.query('bbox');
+  const serverFilter = c.req.query('server') || null;
 
   let bbox = null;
   if (bboxParam) {
@@ -19,11 +20,11 @@ router.get('/search', async (c) => {
     bbox = { xmin, ymin, xmax, ymax };
   }
 
-  if (!query && !bbox) {
+  if (!query && !bbox && !serverFilter) {
     return c.json([]);
   }
 
-  const results = await search(c.env.DB, query || null, typeFilter, bbox);
+  const results = await search(c.env.DB, query || null, typeFilter, bbox, serverFilter);
   return c.json(results);
 });
 
