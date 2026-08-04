@@ -10,6 +10,11 @@ app.use('/api/*', cors());
 app.route('/api', serversRouter);
 app.route('/api', searchRouter);
 
+// Any unmatched /api/* request (typo'd or removed route) gets a real 404 instead of
+// falling through to the SPA catch-all below, which would otherwise silently return
+// index.html with a 200 for a broken API call.
+app.all('/api/*', (c) => c.json({ error: 'Not found' }, 404));
+
 // Any non-API GET request that doesn't match a static asset file falls through here.
 // Defer to the ASSETS binding so the [assets] `not_found_handling = "single-page-application"`
 // config in wrangler.toml can serve public/index.html for client-side routes like /manage

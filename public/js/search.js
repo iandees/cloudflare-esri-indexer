@@ -27,11 +27,6 @@ export function setActiveBboxAndSearch(bbox) {
   runSearch();
 }
 
-export function setBoxTextAndSearch(text) {
-  document.getElementById('searchQuery').value = text;
-  runSearch();
-}
-
 export function applySearchState(state) {
   const boxText = state.server ? `server:${state.server}${state.q ? ' ' + state.q : ''}` : (state.q || '');
   document.getElementById('searchQuery').value = boxText;

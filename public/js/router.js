@@ -20,9 +20,11 @@ export function initRouter({ onSearchState }) {
   applyCurrentLocation();
 }
 
-export function navigateToSearchView() {
-  if (window.location.pathname === '/') return;
-  window.history.pushState({}, '', '/');
+export function navigateToSearch(state = {}) {
+  const target = buildSearchPath(state);
+  const current = window.location.pathname + window.location.search;
+  if (current === target) return;
+  window.history.pushState({}, '', target);
   applyCurrentLocation();
 }
 

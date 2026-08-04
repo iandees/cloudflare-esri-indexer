@@ -1,6 +1,5 @@
 import { submitServers, listServers, retryServer, getStats } from './api.js';
-import { navigateToSearchView } from './router.js';
-import { setBoxTextAndSearch } from './search.js';
+import { navigateToSearch } from './router.js';
 
 const SERVERS_POLL_INTERVAL_MS = 5000;
 const expandedErrorIds = new Set();
@@ -62,8 +61,7 @@ async function loadServers() {
     tbody.querySelectorAll('.server-filter-link').forEach((link) => {
       link.addEventListener('click', (e) => {
         e.preventDefault();
-        navigateToSearchView();
-        setBoxTextAndSearch(`server:${link.dataset.baseUrl}`);
+        navigateToSearch({ server: link.dataset.baseUrl });
       });
     });
   } catch (err) {
