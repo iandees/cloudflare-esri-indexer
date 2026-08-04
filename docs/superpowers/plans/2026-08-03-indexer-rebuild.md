@@ -15,6 +15,9 @@
 - Stays on Cloudflare Workers + Hono.
 - Drop the `/api/top-secret-clear-kv-*` endpoint entirely; a full-wipe is a documented `wrangler d1 execute` script, not an HTTP route.
 - Search body composition, error semantics (`auth_required` vs generic error vs partial `crawl_errors`), and the schema itself are fixed by `docs/superpowers/specs/2026-08-03-indexer-rebuild-design.md` — don't deviate without checking that doc.
+- **Node version workaround (critical, every shell command):** this environment's default shell resolves `node`/`npm`/`npx` to an ancient, incompatible Node 10.24.1 — this project's tooling (Wrangler 4, workerd, `@cloudflare/vitest-pool-workers`) requires Node ≥22, and a compatible version (v22.23.2) is already installed via nvm but not reliably selected by ambient shell config. Before running **any** `node`/`npm`/`npx`/`wrangler` command, prefix it in the same shell invocation with:
+  `export PATH="$HOME/.nvm/versions/node/v22.23.2/bin:$PATH" && <command>`
+  e.g. `export PATH="$HOME/.nvm/versions/node/v22.23.2/bin:$PATH" && npm test`. Do not rely on a separate `export` in an earlier command — shell state does not persist between tool calls, so the prefix is required on every single invocation.
 
 ---
 
