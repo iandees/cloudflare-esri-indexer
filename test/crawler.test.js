@@ -1,25 +1,23 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-
-vi.mock('../src/arcgis.js', async (importOriginal) => {
-  const actual = await importOriginal();
-  return { ...actual, fetchArcGISJson: vi.fn() };
-});
-
-vi.mock('../src/db.js', () => ({
-  updateServerStatus: vi.fn(),
-  upsertService: vi.fn().mockResolvedValue(1),
-  upsertLayers: vi.fn()
-}));
-
-import { fetchArcGISJson } from '../src/arcgis.js';
-import { updateServerStatus, upsertService, upsertLayers } from '../src/db.js';
+import * as arcgisModule from '../src/arcgis.js';
+import * as dbModule from '../src/db.js';
 import { crawlServer } from '../src/crawler.js';
 
 const env = { DB: {} };
 const ROOT = 'https://host/rest/services';
 
+// `vi.mock()` doesn't intercept modules that are part of the wrangler `main`
+// entry-point's module graph under @cloudflare/vitest-pool-workers (src/crawler.js
+// is now reachable from src/index.js). Spying on the live module namespace object
+// works instead, since ES module bindings are shared/live across import sites.
+let fetchArcGISJson, updateServerStatus, upsertService, upsertLayers;
+
 beforeEach(() => {
-  vi.clearAllMocks();
+  vi.restoreAllMocks();
+  fetchArcGISJson = vi.spyOn(arcgisModule, 'fetchArcGISJson');
+  updateServerStatus = vi.spyOn(dbModule, 'updateServerStatus').mockResolvedValue(undefined);
+  upsertService = vi.spyOn(dbModule, 'upsertService').mockResolvedValue(1);
+  upsertLayers = vi.spyOn(dbModule, 'upsertLayers').mockResolvedValue(undefined);
 });
 
 describe('crawlServer — single service URL', () => {
