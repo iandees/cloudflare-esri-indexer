@@ -1,42 +1,56 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>ArcGIS Service Indexer</title>
-    <link rel="stylesheet" href="/styles.css">
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>ArcGIS Service Index</title>
+  <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
-    <h1>🗺️ ArcGIS Service Indexer</h1>
-    
-    <div class="stats-counter" id="statsCounter">
-        <span><strong>Total servers processed:</strong> <span id="totalServers">—</span></span>
-        <span><strong>Total services indexed:</strong> <span id="totalServices">—</span></span>
-        <a href="/add-more.html">+ Add more services</a>
+  <header class="app-header">
+    <h1>ArcGIS Service Index</h1>
+    <nav class="tabs">
+      <button class="tab-button active" data-view="search">Search</button>
+      <button class="tab-button" data-view="manage">Manage</button>
+    </nav>
+    <div class="stats" id="stats">
+      <span id="statServers">—</span> servers · <span id="statServices">—</span> services indexed
     </div>
+  </header>
 
-    <div class="search-section">
-        <h2>Search Indexed Services</h2>
-        <div class="form-group">
-            <label for="searchQuery">Search layers:</label>
-            <input type="text" id="searchQuery" placeholder="Enter search terms..." onkeydown="if(event.key === 'Enter') searchServices()">
+  <main>
+    <section id="view-search" class="view active">
+      <div class="search-bar">
+        <input type="search" id="searchQuery" placeholder="Search services and layers…" autocomplete="off">
+        <div class="type-filters" id="typeFilters">
+          <label><input type="checkbox" value="mapserver" checked> MapServer</label>
+          <label><input type="checkbox" value="featureserver" checked> FeatureServer</label>
+          <label><input type="checkbox" value="imageserver" checked> ImageServer</label>
+          <label><input type="checkbox" value="geocodeserver" checked> GeocodeServer</label>
+          <label><input type="checkbox" value="networkserver" checked> NetworkServer</label>
+          <label><input type="checkbox" value="globeserver" checked> GlobeServer</label>
+          <label><input type="checkbox" value="gpserver" checked> GPServer</label>
         </div>
-        <div class="form-group">
-            <label>Service Types:</label>
-            <div class="checkbox-group" id="serviceTypeCheckboxes">
-                <label><input type="checkbox" value="MapServer" checked> 🗺️ MapServer</label>
-                <label><input type="checkbox" value="FeatureServer" checked> 📝 FeatureServer</label>
-                <label><input type="checkbox" value="ImageServer" checked> 🖼️ ImageServer</label>
-                <label><input type="checkbox" value="GeocodeServer" checked> 📍 GeocodeServer</label>
-                <label><input type="checkbox" value="NetworkServer" checked> 🛣️ NetworkServer</label>
-                <label><input type="checkbox" value="GlobeServer" checked> 🌐 GlobeServer</label>
-                <label><input type="checkbox" value="GPServer" checked> ⚙️ GPServer</label>
-            </div>
-        </div>
-        <button onclick="searchServices()">Search</button>
-        <div id="searchResults" class="results"></div>
-    </div>
+      </div>
+      <div id="searchResults" class="results"></div>
+    </section>
 
-    <script src="/app.js"></script>
+    <section id="view-manage" class="view">
+      <form id="submitForm" class="submit-form">
+        <label for="serviceUrls">ArcGIS REST service or catalog URLs (one per line)</label>
+        <textarea id="serviceUrls" rows="4" placeholder="https://gis.example.gov/server/rest/services"></textarea>
+        <button type="submit">Submit for indexing</button>
+      </form>
+      <div id="submitStatus" class="submit-status"></div>
+      <table class="servers-table">
+        <thead>
+          <tr><th>Server</th><th>Status</th><th>Services</th><th>Last crawled</th><th></th></tr>
+        </thead>
+        <tbody id="serversTableBody"></tbody>
+      </table>
+    </section>
+  </main>
+
+  <script type="module" src="/js/main.js"></script>
 </body>
 </html>
