@@ -8,6 +8,17 @@ function isValidArcGISUrl(url) {
   return typeof url === 'string' && url.startsWith('http') && url.includes('/rest/services');
 }
 
+function parseSubmittedLine(rawLine) {
+  const line = String(rawLine).trim();
+  const pipeIndex = line.indexOf('|');
+  if (pipeIndex === -1) {
+    return { url: line, name: null };
+  }
+  const url = line.slice(0, pipeIndex).trim();
+  const name = line.slice(pipeIndex + 1).trim() || null;
+  return { url, name };
+}
+
 router.post('/servers', async (c) => {
   const body = await c.req.json().catch(() => null);
   const urls = Array.isArray(body?.urls) ? body.urls : [];
@@ -20,7 +31,7 @@ router.post('/servers', async (c) => {
   const results = [];
 
   for (const rawUrl of urls) {
-    const url = String(rawUrl).trim();
+    const { url, name } = parseSubmittedLine(rawUrl);
 
     if (!isValidArcGISUrl(url)) {
       results.push({ url, status: 'invalid' });
@@ -29,7 +40,7 @@ router.post('/servers', async (c) => {
 
     const resolvedUrl = getArcGISBaseUrl(url) || url;
 
-    const { id, status } = await submitServer(c.env.DB, resolvedUrl, submittedAt);
+    const { id, status } = await submitServer(c.env.DB, resolvedUrl, submittedAt, name);
     let finalStatus = status;
     if (status === 'queued') {
       try {

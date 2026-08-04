@@ -2,24 +2,27 @@ function toMatchQuery(query) {
   return '"' + query.replace(/"/g, '""') + '"';
 }
 
-export async function submitServer(db, baseUrl, submittedAt) {
+export async function submitServer(db, baseUrl, submittedAt, name = null) {
   const inserted = await db.prepare(
-    `INSERT INTO servers (base_url, status, submitted_at) VALUES (?1, 'queued', ?2)
+    `INSERT INTO servers (base_url, status, submitted_at, name) VALUES (?1, 'queued', ?2, ?3)
      ON CONFLICT(base_url) DO NOTHING
      RETURNING id`
-  ).bind(baseUrl, submittedAt).first();
+  ).bind(baseUrl, submittedAt, name).first();
 
   if (inserted) {
     return { id: inserted.id, status: 'queued' };
   }
 
   const existing = await db.prepare('SELECT id FROM servers WHERE base_url = ?1').bind(baseUrl).first();
+  if (name) {
+    await db.prepare('UPDATE servers SET name = ?1 WHERE id = ?2').bind(name, existing.id).run();
+  }
   return { id: existing.id, status: 'duplicate' };
 }
 
 export async function listServers(db) {
   const { results } = await db.prepare(
-    `SELECT id, base_url, status, error, crawl_errors, submitted_at, last_crawled_at, service_count
+    `SELECT id, base_url, name, status, error, crawl_errors, submitted_at, last_crawled_at, service_count
      FROM servers ORDER BY submitted_at DESC`
   ).all();
 
@@ -31,7 +34,7 @@ export async function listServers(db) {
 
 export async function getServer(db, id) {
   return db.prepare(
-    `SELECT id, base_url, status, error, crawl_errors, submitted_at, last_crawled_at, service_count
+    `SELECT id, base_url, name, status, error, crawl_errors, submitted_at, last_crawled_at, service_count
      FROM servers WHERE id = ?1`
   ).bind(id).first();
 }

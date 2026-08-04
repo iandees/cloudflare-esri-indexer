@@ -72,6 +72,36 @@ describe('listServers / getServer / updateServerStatus / retryServer', () => {
   });
 });
 
+describe('submitServer with a name', () => {
+  it('stores the name on a fresh submission', async () => {
+    const { id } = await submitServer(env.DB, 'https://host/rest/services', '2026-01-01T00:00:00Z', 'Example County GIS');
+    const server = await getServer(env.DB, id);
+    expect(server.name).toBe('Example County GIS');
+  });
+
+  it('updates the name on a duplicate submission when a new name is provided', async () => {
+    const first = await submitServer(env.DB, 'https://host/rest/services', '2026-01-01T00:00:00Z', 'Old Name');
+    const second = await submitServer(env.DB, 'https://host/rest/services', '2026-01-02T00:00:00Z', 'New Name');
+    expect(second.status).toBe('duplicate');
+    expect(second.id).toBe(first.id);
+    const server = await getServer(env.DB, first.id);
+    expect(server.name).toBe('New Name');
+  });
+
+  it('leaves an existing name untouched when a duplicate submission has no name', async () => {
+    const first = await submitServer(env.DB, 'https://host/rest/services', '2026-01-01T00:00:00Z', 'Keep Me');
+    await submitServer(env.DB, 'https://host/rest/services', '2026-01-02T00:00:00Z', null);
+    const server = await getServer(env.DB, first.id);
+    expect(server.name).toBe('Keep Me');
+  });
+
+  it('leaves name null when never provided', async () => {
+    const { id } = await submitServer(env.DB, 'https://host/rest/services', '2026-01-01T00:00:00Z');
+    const server = await getServer(env.DB, id);
+    expect(server.name).toBe(null);
+  });
+});
+
 describe('upsertService / upsertLayers / search', () => {
   it('makes a service and its layers searchable', async () => {
     const { id: serverId } = await submitServer(env.DB, 'https://host/rest/services', '2026-01-01T00:00:00Z');

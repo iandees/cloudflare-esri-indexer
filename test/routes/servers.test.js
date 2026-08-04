@@ -123,6 +123,39 @@ describe('POST /servers', () => {
     expect(body.results).toEqual([{ url: 'https://host/rest/services', status: 'duplicate' }]);
     expect(env.ARCGIS_QUEUE.send).not.toHaveBeenCalled();
   });
+
+  it('parses "URL | name" and stores the name', async () => {
+    const res = await serversRouter.request('/servers', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ urls: ['https://host/rest/services | Example County GIS'] })
+    }, env);
+    const body = await res.json();
+    expect(body.results).toEqual([{ url: 'https://host/rest/services', status: 'queued' }]);
+
+    const listRes = await serversRouter.request('/servers', {}, env);
+    const [server] = await listRes.json();
+    expect(server.name).toBe('Example County GIS');
+  });
+
+  it('treats a line with no "|" as having no name', async () => {
+    await serversRouter.request('/servers', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ urls: ['https://host/rest/services'] })
+    }, env);
+
+    const listRes = await serversRouter.request('/servers', {}, env);
+    const [server] = await listRes.json();
+    expect(server.name).toBe(null);
+  });
+
+  it('resolves the URL portion to its root before validating, even with a name present', async () => {
+    const res = await serversRouter.request('/servers', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ urls: ['https://host/rest/services/Foo/MapServer | My Server'] })
+    }, env);
+    const body = await res.json();
+    expect(body.results).toEqual([{ url: 'https://host/rest/services', status: 'queued' }]);
+  });
 });
 
 describe('GET /servers', () => {
