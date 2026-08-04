@@ -1,13 +1,14 @@
 const ALL_TYPES = ['mapserver', 'featureserver', 'imageserver', 'geocodeserver', 'networkserver', 'globeserver', 'gpserver'];
 
 let onSearchStateChange = null;
+let lastSearchPath = '/';
 
 export function initRouter({ onSearchState }) {
   onSearchStateChange = onSearchState;
 
   document.querySelectorAll('.tab-button').forEach((btn) => {
     btn.addEventListener('click', () => {
-      const path = btn.dataset.view === 'manage' ? '/manage' : '/';
+      const path = btn.dataset.view === 'manage' ? '/manage' : lastSearchPath;
       if (window.location.pathname + window.location.search === path) return;
       window.history.pushState({}, '', path);
       applyCurrentLocation();
@@ -31,6 +32,7 @@ export function syncSearchUrl({ q, type, bbox, server }) {
   if (current === target) return;
   window.history.pushState({}, '', target);
   updateActiveTab('search');
+  lastSearchPath = target;
 }
 
 function updateActiveTab(view) {
@@ -43,14 +45,17 @@ function applyCurrentLocation() {
   const view = path === '/manage' ? 'manage' : 'search';
   updateActiveTab(view);
 
-  if (view === 'search' && onSearchStateChange) {
-    const params = new URLSearchParams(window.location.search);
-    onSearchStateChange({
-      q: params.get('q') || '',
-      type: params.has('type') ? params.get('type').split(',').filter(Boolean) : null,
-      bbox: params.get('bbox') || null,
-      server: params.get('server') || null
-    });
+  if (view === 'search') {
+    lastSearchPath = path + window.location.search;
+    if (onSearchStateChange) {
+      const params = new URLSearchParams(window.location.search);
+      onSearchStateChange({
+        q: params.get('q') || '',
+        type: params.has('type') ? params.get('type').split(',').filter(Boolean) : null,
+        bbox: params.get('bbox') || null,
+        server: params.get('server') || null
+      });
+    }
   }
 }
 

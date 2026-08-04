@@ -63,7 +63,8 @@ export function setMapBounds(bounds) {
     [[bounds.xmin, bounds.ymin], [bounds.xmax, bounds.ymax]],
     { animate: false }
   );
-  lastSearchedBounds = bounds;
+  lastSearchedBounds = currentBounds();
+  document.getElementById('searchThisArea').hidden = true;
 }
 
 export function renderFootprints(results) {
