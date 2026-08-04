@@ -119,22 +119,33 @@ export async function upsertLayers(db, serviceId, layers) {
   ];
 
   for (const layer of layers) {
+    const extent = layer.extent || {};
+    const bbox = layer.bbox || {};
+
     statements.push(
       db.prepare(`
         INSERT INTO layers (
           service_id, layer_id, name, layer_type, geometry_type, description,
-          display_field, min_scale, max_scale, parent_layer_id, fields
-        ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)
+          display_field, min_scale, max_scale, parent_layer_id, fields,
+          extent_xmin, extent_ymin, extent_xmax, extent_ymax,
+          bbox_xmin, bbox_ymin, bbox_xmax, bbox_ymax
+        ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19)
         ON CONFLICT(service_id, layer_id) DO UPDATE SET
           name = excluded.name, layer_type = excluded.layer_type,
           geometry_type = excluded.geometry_type, description = excluded.description,
           display_field = excluded.display_field, min_scale = excluded.min_scale,
           max_scale = excluded.max_scale, parent_layer_id = excluded.parent_layer_id,
-          fields = excluded.fields
+          fields = excluded.fields,
+          extent_xmin = excluded.extent_xmin, extent_ymin = excluded.extent_ymin,
+          extent_xmax = excluded.extent_xmax, extent_ymax = excluded.extent_ymax,
+          bbox_xmin = excluded.bbox_xmin, bbox_ymin = excluded.bbox_ymin,
+          bbox_xmax = excluded.bbox_xmax, bbox_ymax = excluded.bbox_ymax
       `).bind(
         serviceId, layer.layerId, layer.name, layer.layerType, layer.geometryType,
         layer.description, layer.displayField, layer.minScale, layer.maxScale,
-        layer.parentLayerId, layer.fields ? JSON.stringify(layer.fields) : '[]'
+        layer.parentLayerId, layer.fields ? JSON.stringify(layer.fields) : '[]',
+        extent.xmin ?? null, extent.ymin ?? null, extent.xmax ?? null, extent.ymax ?? null,
+        bbox.xmin ?? null, bbox.ymin ?? null, bbox.xmax ?? null, bbox.ymax ?? null
       )
     );
 
@@ -146,6 +157,17 @@ export async function upsertLayers(db, serviceId, layers) {
       ).bind(layer.name || '', layerBody, serviceId, layer.layerId)
     );
   }
+
+  statements.push(
+    db.prepare(`
+      UPDATE services SET
+        bbox_xmin = (SELECT MIN(bbox_xmin) FROM layers WHERE service_id = ?1 AND bbox_xmin IS NOT NULL),
+        bbox_ymin = (SELECT MIN(bbox_ymin) FROM layers WHERE service_id = ?1 AND bbox_ymin IS NOT NULL),
+        bbox_xmax = (SELECT MAX(bbox_xmax) FROM layers WHERE service_id = ?1 AND bbox_xmax IS NOT NULL),
+        bbox_ymax = (SELECT MAX(bbox_ymax) FROM layers WHERE service_id = ?1 AND bbox_ymax IS NOT NULL)
+      WHERE id = ?1
+    `).bind(serviceId)
+  );
 
   await db.batch(statements);
 }

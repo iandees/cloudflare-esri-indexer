@@ -203,6 +203,69 @@ describe('upsertService / upsertLayers / search', () => {
     ).bind(serviceId, 0).first();
     expect(remainingLayer.n).toBe(1);
   });
+
+  it('stores per-layer extent/bbox and computes the service aggregate bbox', async () => {
+    const { id: serverId } = await submitServer(env.DB, 'https://host/rest/services', '2026-01-01T00:00:00Z');
+    const serviceId = await upsertService(env.DB, {
+      serverId, url: 'https://host/rest/services/Geo/MapServer', name: 'Geo',
+      mapname: 'Geo', serviceIdentifier: 'Geo', serviceType: 'MapServer',
+      description: '', serviceDescription: '', docTitle: null, docSubject: null,
+      docCategory: null, docKeywords: null, currentVersion: '12', capabilities: '',
+      spatialReference: null, extent: null, authRequired: false, indexedAt: '2026-01-01T02:00:00Z'
+    });
+
+    await upsertLayers(env.DB, serviceId, [
+      {
+        layerId: 0, name: 'Layer 0', layerType: 'Feature Layer', geometryType: 'esriGeometryPolygon',
+        description: '', displayField: null, minScale: 0, maxScale: 0, parentLayerId: null, fields: [],
+        extent: { xmin: 0, ymin: 0, xmax: 10, ymax: 10 },
+        bbox: { xmin: -93.5, ymin: 44.5, xmax: -93.3, ymax: 44.7 }
+      },
+      {
+        layerId: 1, name: 'Layer 1', layerType: 'Feature Layer', geometryType: 'esriGeometryPoint',
+        description: '', displayField: null, minScale: 0, maxScale: 0, parentLayerId: null, fields: [],
+        extent: null,
+        bbox: { xmin: -93.6, ymin: 44.4, xmax: -93.4, ymax: 44.6 }
+      }
+    ]);
+
+    const layer0 = await env.DB.prepare('SELECT * FROM layers WHERE service_id = ?1 AND layer_id = 0')
+      .bind(serviceId).first();
+    expect(layer0.extent_xmin).toBe(0);
+    expect(layer0.bbox_xmin).toBeCloseTo(-93.5);
+
+    const layer1 = await env.DB.prepare('SELECT * FROM layers WHERE service_id = ?1 AND layer_id = 1')
+      .bind(serviceId).first();
+    expect(layer1.extent_xmin).toBe(null);
+    expect(layer1.bbox_xmin).toBeCloseTo(-93.6);
+
+    const service = await env.DB.prepare('SELECT bbox_xmin, bbox_ymin, bbox_xmax, bbox_ymax FROM services WHERE id = ?1')
+      .bind(serviceId).first();
+    expect(service.bbox_xmin).toBeCloseTo(-93.6); // min across both layers
+    expect(service.bbox_ymin).toBeCloseTo(44.4);
+    expect(service.bbox_xmax).toBeCloseTo(-93.3);
+    expect(service.bbox_ymax).toBeCloseTo(44.7);
+  });
+
+  it('leaves the service bbox null when no layer has one', async () => {
+    const { id: serverId } = await submitServer(env.DB, 'https://host/rest/services', '2026-01-01T00:00:00Z');
+    const serviceId = await upsertService(env.DB, {
+      serverId, url: 'https://host/rest/services/NoGeo/GPServer', name: 'NoGeo',
+      mapname: 'NoGeo', serviceIdentifier: 'NoGeo', serviceType: 'GPServer',
+      description: '', serviceDescription: '', docTitle: null, docSubject: null,
+      docCategory: null, docKeywords: null, currentVersion: '12', capabilities: '',
+      spatialReference: null, extent: null, authRequired: false, indexedAt: '2026-01-01T02:00:00Z'
+    });
+
+    await upsertLayers(env.DB, serviceId, [{
+      layerId: 0, name: 'Layer 0', layerType: 'Table', geometryType: null,
+      description: '', displayField: null, minScale: 0, maxScale: 0, parentLayerId: null, fields: [],
+      extent: null, bbox: null
+    }]);
+
+    const service = await env.DB.prepare('SELECT bbox_xmin FROM services WHERE id = ?1').bind(serviceId).first();
+    expect(service.bbox_xmin).toBe(null);
+  });
 });
 
 describe('getServiceWithLayers', () => {
