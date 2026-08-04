@@ -3,16 +3,18 @@ function toMatchQuery(query) {
 }
 
 export async function submitServer(db, baseUrl, submittedAt) {
-  const existing = await db.prepare('SELECT id FROM servers WHERE base_url = ?1').bind(baseUrl).first();
-  if (existing) {
-    return { id: existing.id, status: 'duplicate' };
-  }
-
   const inserted = await db.prepare(
-    `INSERT INTO servers (base_url, status, submitted_at) VALUES (?1, 'queued', ?2) RETURNING id`
+    `INSERT INTO servers (base_url, status, submitted_at) VALUES (?1, 'queued', ?2)
+     ON CONFLICT(base_url) DO NOTHING
+     RETURNING id`
   ).bind(baseUrl, submittedAt).first();
 
-  return { id: inserted.id, status: 'queued' };
+  if (inserted) {
+    return { id: inserted.id, status: 'queued' };
+  }
+
+  const existing = await db.prepare('SELECT id FROM servers WHERE base_url = ?1').bind(baseUrl).first();
+  return { id: existing.id, status: 'duplicate' };
 }
 
 export async function listServers(db) {
