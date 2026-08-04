@@ -144,9 +144,42 @@ describe('upsertService / upsertLayers / search', () => {
     expect(byLayerName).toHaveLength(1);
     expect(byLayerName[0].url).toBe('https://host/rest/services/WaterbodiesCollection/MapServer');
     expect(byLayerName[0].matchingLayers).toContain('DBO.Waterbodies24k');
+    expect(byLayerName[0].layerCount).toBe(1);
+    expect(byLayerName[0].sampleLayerNames).toEqual(['DBO.Waterbodies24k']);
 
     const byKeyword = await search(env.DB, 'Hydrology', null);
     expect(byKeyword).toHaveLength(1);
+  });
+
+  it('reports layerCount and a capped sampleLayerNames independent of what matched the query', async () => {
+    const { id: serverId } = await submitServer(env.DB, 'https://host/rest/services', '2026-01-01T00:00:00Z');
+    const serviceId = await upsertService(env.DB, {
+      serverId, url: 'https://host/rest/services/ManyLayers/MapServer', name: 'ManyLayers',
+      mapname: 'ManyLayers', serviceIdentifier: 'ManyLayers', serviceType: 'MapServer',
+      description: '', serviceDescription: '', docTitle: null, docSubject: null,
+      docCategory: null, docKeywords: null, currentVersion: '12', capabilities: '',
+      spatialReference: null, extent: null, authRequired: false, indexedAt: '2026-01-01T02:00:00Z'
+    });
+
+    await upsertLayers(env.DB, serviceId, Array.from({ length: 7 }, (_, i) => ({
+      layerId: i, name: `Layer ${i}`, layerType: 'Feature Layer', geometryType: 'esriGeometryPoint',
+      description: '', displayField: null, minScale: 0, maxScale: 0, parentLayerId: null, fields: []
+    })));
+
+    // No query text matches any layer/service text, but bbox/server-only branch should still
+    // report layer counts and samples for every result.
+    const noQueryResults = await search(env.DB, null, null, null, 'https://host/rest/services');
+    expect(noQueryResults).toHaveLength(1);
+    expect(noQueryResults[0].matchingLayers).toEqual([]);
+    expect(noQueryResults[0].layerCount).toBe(7);
+    expect(noQueryResults[0].sampleLayerNames).toEqual(['Layer 0', 'Layer 1', 'Layer 2', 'Layer 3', 'Layer 4']);
+
+    // Query branch: search text matches the service (via serviceIdentifier), not any layer.
+    const queryResults = await search(env.DB, 'ManyLayers', null);
+    expect(queryResults).toHaveLength(1);
+    expect(queryResults[0].matchingLayers).toEqual([]);
+    expect(queryResults[0].layerCount).toBe(7);
+    expect(queryResults[0].sampleLayerNames).toEqual(['Layer 0', 'Layer 1', 'Layer 2', 'Layer 3', 'Layer 4']);
   });
 
   it('filters search results by service type', async () => {

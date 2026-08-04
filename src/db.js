@@ -175,6 +175,35 @@ export async function upsertLayers(db, serviceId, layers) {
   await db.batch(statements);
 }
 
+const SAMPLE_LAYER_COUNT = 5;
+
+async function attachLayerSummaries(db, services) {
+  if (services.length === 0) return services;
+
+  const serviceIds = JSON.stringify(services.map((s) => s.id));
+  const { results: layerRows } = await db.prepare(
+    `SELECT service_id, name FROM layers WHERE service_id IN (SELECT value FROM json_each(?1)) ORDER BY service_id, layer_id`
+  ).bind(serviceIds).all();
+
+  const summaries = new Map();
+  for (const row of layerRows) {
+    let summary = summaries.get(row.service_id);
+    if (!summary) {
+      summary = { layerCount: 0, sampleLayerNames: [] };
+      summaries.set(row.service_id, summary);
+    }
+    summary.layerCount += 1;
+    if (summary.sampleLayerNames.length < SAMPLE_LAYER_COUNT) {
+      summary.sampleLayerNames.push(row.name);
+    }
+  }
+
+  return services.map(({ id, ...service }) => {
+    const summary = summaries.get(id) || { layerCount: 0, sampleLayerNames: [] };
+    return { ...service, layerCount: summary.layerCount, sampleLayerNames: summary.sampleLayerNames };
+  });
+}
+
 export async function search(db, query, typeFilter, bbox, serverFilter) {
   const typeFilterJson = typeFilter && typeFilter.length > 0 ? JSON.stringify(typeFilter) : null;
   const bboxXmin = bbox ? bbox.xmin : null;
@@ -213,6 +242,7 @@ export async function search(db, query, typeFilter, bbox, serverFilter) {
     for (const row of results) {
       if (!grouped.has(row.service_id)) {
         grouped.set(row.service_id, {
+          id: row.service_id,
           url: row.url,
           name: row.name,
           serviceIdentifier: row.service_identifier,
@@ -226,12 +256,12 @@ export async function search(db, query, typeFilter, bbox, serverFilter) {
         grouped.get(row.service_id).matchingLayers.push(row.title);
       }
     }
-    return [...grouped.values()];
+    return attachLayerSummaries(db, [...grouped.values()]);
   }
 
   if (bbox || serverId !== null) {
     const { results } = await db.prepare(`
-      SELECT url, name, service_identifier, service_type, indexed_at,
+      SELECT id, url, name, service_identifier, service_type, indexed_at,
              bbox_xmin, bbox_ymin, bbox_xmax, bbox_ymax
       FROM services
       WHERE (
@@ -246,7 +276,8 @@ export async function search(db, query, typeFilter, bbox, serverFilter) {
       LIMIT 200
     `).bind(bboxXmin, bboxXmax, bboxYmin, bboxYmax, typeFilterJson, serverId).all();
 
-    return results.map((row) => ({
+    return attachLayerSummaries(db, results.map((row) => ({
+      id: row.id,
       url: row.url,
       name: row.name,
       serviceIdentifier: row.service_identifier,
@@ -254,7 +285,7 @@ export async function search(db, query, typeFilter, bbox, serverFilter) {
       indexedAt: row.indexed_at,
       bbox: rowBbox(row),
       matchingLayers: []
-    }));
+    })));
   }
 
   return [];

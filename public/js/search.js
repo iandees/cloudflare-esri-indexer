@@ -103,6 +103,12 @@ function renderResults(container, results) {
     const layers = service.matchingLayers.length > 0
       ? `<div class="matching-layers"><strong>Matching layers:</strong> ${service.matchingLayers.map(escapeHtml).join(', ')}</div>`
       : '';
+    const sample = service.sampleLayerNames || [];
+    const layerSummary = service.layerCount
+      ? `<div class="result-layer-summary">${service.layerCount} layer${service.layerCount === 1 ? '' : 's'}${
+          sample.length ? ' (' + sample.map(escapeHtml).join(', ') + (service.layerCount > sample.length ? ', …' : '') + ')' : ''
+        }</div>`
+      : '';
     return `
       <div class="result-card">
         <div class="result-title">${emoji} ${escapeHtml(service.serviceIdentifier || service.name || service.url)}</div>
@@ -111,6 +117,7 @@ function renderResults(container, results) {
           <span>${escapeHtml(service.serviceType || 'Unknown')}</span>
           <span>Indexed ${service.indexedAt ? new Date(service.indexedAt).toLocaleDateString() : '—'}</span>
         </div>
+        ${layerSummary}
         ${layers}
       </div>
     `;
