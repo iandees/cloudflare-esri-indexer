@@ -78,7 +78,7 @@ Add this exported function (near `getArcGISBaseUrl`'s natural neighbors like `bu
 
 ```js
 export function getArcGISBaseUrl(url) {
-  const match = url.match(/^(https?:\/\/[^/]+\/.*?\/rest\/services)/);
+  const match = url.match(/^(https?:\/\/[^/]+\/(?:.*\/)?rest\/services)/);
   return match ? match[1] : null;
 }
 ```
