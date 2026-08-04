@@ -154,6 +154,55 @@ describe('upsertService / upsertLayers / search', () => {
     ).first();
     expect(count.n).toBe(1);
   });
+
+  it('removes a layer from layers and search_fts when it disappears on re-crawl', async () => {
+    const { id: serverId } = await submitServer(env.DB, 'https://host/rest/services', '2026-01-01T00:00:00Z');
+    const serviceId = await upsertService(env.DB, {
+      serverId, url: 'https://host/rest/services/Bar/MapServer', name: 'Bar',
+      mapname: 'Bar', serviceIdentifier: 'Bar', serviceType: 'MapServer',
+      description: '', serviceDescription: '', docTitle: null, docSubject: null,
+      docCategory: null, docKeywords: null, currentVersion: '12', capabilities: '',
+      spatialReference: null, extent: null, authRequired: false, indexedAt: '2026-01-01T02:00:00Z'
+    });
+
+    await upsertLayers(env.DB, serviceId, [{
+      layerId: 0, name: 'Layer 0', layerType: 'Feature Layer', geometryType: 'esriGeometryPoint',
+      description: '', displayField: null, minScale: 0, maxScale: 0, parentLayerId: null, fields: []
+    }, {
+      layerId: 1, name: 'Layer 1', layerType: 'Feature Layer', geometryType: 'esriGeometryPoint',
+      description: '', displayField: null, minScale: 0, maxScale: 0, parentLayerId: null, fields: []
+    }]);
+
+    const layerCountBefore = await env.DB.prepare(
+      'SELECT COUNT(*) AS n FROM layers WHERE service_id = ?1 AND layer_id = ?2'
+    ).bind(serviceId, 1).first();
+    const ftsCountBefore = await env.DB.prepare(
+      'SELECT COUNT(*) AS n FROM search_fts WHERE service_id = ?1 AND layer_id = ?2'
+    ).bind(serviceId, 1).first();
+    expect(layerCountBefore.n).toBe(1);
+    expect(ftsCountBefore.n).toBe(1);
+
+    // Re-crawl: layer 1 no longer present upstream.
+    await upsertLayers(env.DB, serviceId, [{
+      layerId: 0, name: 'Layer 0', layerType: 'Feature Layer', geometryType: 'esriGeometryPoint',
+      description: '', displayField: null, minScale: 0, maxScale: 0, parentLayerId: null, fields: []
+    }]);
+
+    const layerCountAfter = await env.DB.prepare(
+      'SELECT COUNT(*) AS n FROM layers WHERE service_id = ?1 AND layer_id = ?2'
+    ).bind(serviceId, 1).first();
+    const ftsCountAfter = await env.DB.prepare(
+      'SELECT COUNT(*) AS n FROM search_fts WHERE service_id = ?1 AND layer_id = ?2'
+    ).bind(serviceId, 1).first();
+    expect(layerCountAfter.n).toBe(0);
+    expect(ftsCountAfter.n).toBe(0);
+
+    // Layer 0 should still be present.
+    const remainingLayer = await env.DB.prepare(
+      'SELECT COUNT(*) AS n FROM layers WHERE service_id = ?1 AND layer_id = ?2'
+    ).bind(serviceId, 0).first();
+    expect(remainingLayer.n).toBe(1);
+  });
 });
 
 describe('getServiceWithLayers', () => {

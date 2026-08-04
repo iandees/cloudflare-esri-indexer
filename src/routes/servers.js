@@ -1,5 +1,5 @@
 import { Hono } from 'hono';
-import { submitServer, listServers, retryServer, getServer } from '../db.js';
+import { submitServer, listServers, retryServer, getServer, updateServerStatus } from '../db.js';
 
 const router = new Hono();
 
@@ -27,10 +27,19 @@ router.post('/servers', async (c) => {
     }
 
     const { id, status } = await submitServer(c.env.DB, url, submittedAt);
+    let finalStatus = status;
     if (status === 'queued') {
-      await c.env.ARCGIS_QUEUE.send({ serverId: id, baseUrl: url });
+      try {
+        await c.env.ARCGIS_QUEUE.send({ serverId: id, baseUrl: url });
+      } catch (err) {
+        await updateServerStatus(c.env.DB, id, {
+          status: 'error',
+          error: 'Failed to enqueue crawl: ' + (err.message || String(err))
+        });
+        finalStatus = 'error';
+      }
     }
-    results.push({ url, status });
+    results.push({ url, status: finalStatus });
   }
 
   return c.json({ results });
@@ -50,7 +59,15 @@ router.post('/servers/:id/retry', async (c) => {
   }
 
   const updated = await retryServer(c.env.DB, id);
-  await c.env.ARCGIS_QUEUE.send({ serverId: id, baseUrl: server.base_url });
+  try {
+    await c.env.ARCGIS_QUEUE.send({ serverId: id, baseUrl: server.base_url });
+  } catch (err) {
+    await updateServerStatus(c.env.DB, id, {
+      status: 'error',
+      error: 'Failed to enqueue crawl: ' + (err.message || String(err))
+    });
+    return c.json(await getServer(c.env.DB, id));
+  }
   return c.json(updated);
 });
 

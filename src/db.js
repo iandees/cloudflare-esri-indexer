@@ -110,7 +110,13 @@ export async function upsertService(db, service) {
 }
 
 export async function upsertLayers(db, serviceId, layers) {
-  const statements = [];
+  const currentLayerIds = JSON.stringify(layers.map((l) => l.layerId));
+
+  const statements = [
+    db.prepare(`DELETE FROM layers WHERE service_id = ?1 AND layer_id NOT IN (SELECT value FROM json_each(?2))`)
+      .bind(serviceId, currentLayerIds),
+    db.prepare(`DELETE FROM search_fts WHERE service_id = ?1 AND kind = 'layer'`).bind(serviceId)
+  ];
 
   for (const layer of layers) {
     statements.push(
@@ -132,11 +138,6 @@ export async function upsertLayers(db, serviceId, layers) {
       )
     );
 
-    statements.push(
-      db.prepare('DELETE FROM search_fts WHERE service_id = ?1 AND layer_id = ?2')
-        .bind(serviceId, layer.layerId)
-    );
-
     const layerBody = [layer.description, layer.displayField].filter(Boolean).join(' ');
     statements.push(
       db.prepare(
@@ -146,59 +147,39 @@ export async function upsertLayers(db, serviceId, layers) {
     );
   }
 
-  if (statements.length > 0) {
-    await db.batch(statements);
-  }
+  await db.batch(statements);
 }
 
 export async function search(db, query, typeFilter) {
+  const typeFilterJson = typeFilter && typeFilter.length > 0 ? JSON.stringify(typeFilter) : null;
+
   const { results } = await db.prepare(`
-    SELECT service_id, layer_id, kind, title, bm25(search_fts) AS rank
-    FROM search_fts
+    SELECT f.service_id, f.layer_id, f.kind, f.title,
+           s.url, s.name, s.service_identifier, s.service_type, s.indexed_at
+    FROM search_fts f
+    JOIN services s ON s.id = f.service_id
     WHERE search_fts MATCH ?1
-    ORDER BY rank
+      AND (?2 IS NULL OR lower(s.service_type) IN (SELECT value FROM json_each(?2)))
+    ORDER BY bm25(search_fts)
     LIMIT 200
-  `).bind(toMatchQuery(query)).all();
+  `).bind(toMatchQuery(query), typeFilterJson).all();
 
-  const serviceIds = [...new Set(results.map((r) => r.service_id))];
-  if (serviceIds.length === 0) return [];
-
-  const placeholders = serviceIds.map((_, i) => `?${i + 1}`).join(',');
-  const { results: services } = await db.prepare(
-    `SELECT id, url, name, service_identifier, service_type, indexed_at
-     FROM services WHERE id IN (${placeholders})`
-  ).bind(...serviceIds).all();
-
-  const servicesById = new Map(services.map((s) => [s.id, s]));
   const grouped = new Map();
-
   for (const row of results) {
-    const service = servicesById.get(row.service_id);
-    if (!service) continue;
-
-    if (
-      typeFilter && typeFilter.length > 0 &&
-      !typeFilter.includes((service.service_type || '').toLowerCase())
-    ) {
-      continue;
-    }
-
     if (!grouped.has(row.service_id)) {
       grouped.set(row.service_id, {
-        url: service.url,
-        name: service.name,
-        serviceIdentifier: service.service_identifier,
-        serviceType: service.service_type,
-        indexedAt: service.indexed_at,
+        url: row.url,
+        name: row.name,
+        serviceIdentifier: row.service_identifier,
+        serviceType: row.service_type,
+        indexedAt: row.indexed_at,
         matchingLayers: []
       });
     }
-
     if (row.kind === 'layer') {
       grouped.get(row.service_id).matchingLayers.push(row.title);
     }
   }
-
   return [...grouped.values()];
 }
 

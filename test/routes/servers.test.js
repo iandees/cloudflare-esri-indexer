@@ -62,6 +62,24 @@ describe('POST /servers', () => {
     }, env);
     expect(res.status).toBe(400);
   });
+
+  it('marks the server as errored when the queue send fails, instead of leaving it stuck queued', async () => {
+    env.ARCGIS_QUEUE.send.mockRejectedValueOnce(new Error('queue unavailable'));
+
+    const res = await serversRouter.request('/servers', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ urls: ['https://host/rest/services/Foo/MapServer'] })
+    }, env);
+
+    const body = await res.json();
+    expect(body.results).toEqual([{ url: 'https://host/rest/services/Foo/MapServer', status: 'error' }]);
+
+    const listRes = await serversRouter.request('/servers', {}, env);
+    const [server] = await listRes.json();
+    expect(server.status).toBe('error');
+    expect(server.error).toContain('queue unavailable');
+  });
 });
 
 describe('GET /servers', () => {
@@ -103,5 +121,23 @@ describe('POST /servers/:id/retry', () => {
       expect.objectContaining({ serverId: server.id, baseUrl: 'https://host/rest/services/Foo/MapServer' })
     );
     expect(results).toBeDefined();
+  });
+
+  it('marks the server as errored when the retry queue send fails, instead of reporting success', async () => {
+    const submitRes = await serversRouter.request('/servers', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ urls: ['https://host/rest/services/Foo/MapServer'] })
+    }, env);
+    await submitRes.json();
+    const listRes = await serversRouter.request('/servers', {}, env);
+    const [server] = await listRes.json();
+
+    env.ARCGIS_QUEUE.send.mockRejectedValueOnce(new Error('queue unavailable'));
+    const res = await serversRouter.request(`/servers/${server.id}/retry`, { method: 'POST' }, env);
+
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.status).toBe('error');
+    expect(body.error).toContain('queue unavailable');
   });
 });
