@@ -27,8 +27,14 @@ export function setActiveBboxAndSearch(bbox) {
   runSearch();
 }
 
+export function setBoxTextAndSearch(text) {
+  document.getElementById('searchQuery').value = text;
+  runSearch();
+}
+
 export function applySearchState(state) {
-  document.getElementById('searchQuery').value = state.q || '';
+  const boxText = state.server ? `server:${state.server}${state.q ? ' ' + state.q : ''}` : (state.q || '');
+  document.getElementById('searchQuery').value = boxText;
   const typesToCheck = state.type && state.type.length > 0 ? state.type : null;
   document.querySelectorAll('#typeFilters input[type="checkbox"]').forEach((cb) => {
     cb.checked = typesToCheck ? typesToCheck.includes(cb.value) : true;
@@ -46,20 +52,35 @@ function parseBboxParam(bboxString) {
   return { xmin, ymin, xmax, ymax };
 }
 
+function extractServerFilter(rawText) {
+  const tokens = rawText.split(/\s+/).filter(Boolean);
+  let serverFilter = null;
+  const remaining = [];
+  for (const token of tokens) {
+    if (!serverFilter && token.startsWith('server:') && token.length > 'server:'.length) {
+      serverFilter = token.slice('server:'.length);
+    } else {
+      remaining.push(token);
+    }
+  }
+  return { serverFilter, query: remaining.join(' ') };
+}
+
 function getSelectedTypes() {
   return Array.from(document.querySelectorAll('#typeFilters input:checked')).map((cb) => cb.value);
 }
 
 async function runSearch({ skipUrlSync = false } = {}) {
-  const query = document.getElementById('searchQuery').value.trim();
+  const rawText = document.getElementById('searchQuery').value.trim();
+  const { serverFilter, query } = extractServerFilter(rawText);
   const resultsEl = document.getElementById('searchResults');
   const selectedTypes = getSelectedTypes();
 
   if (!skipUrlSync) {
-    syncSearchUrl({ q: query, type: selectedTypes, bbox: activeBbox });
+    syncSearchUrl({ q: query, type: selectedTypes, bbox: activeBbox, server: serverFilter });
   }
 
-  if (!query && !activeBbox) {
+  if (!query && !activeBbox && !serverFilter) {
     resultsEl.innerHTML = '';
     renderFootprints([]);
     return;
@@ -68,7 +89,7 @@ async function runSearch({ skipUrlSync = false } = {}) {
   resultsEl.innerHTML = '<div class="loading-state">Searching…</div>';
 
   try {
-    const results = await searchServices(query, selectedTypes, activeBbox);
+    const results = await searchServices(query, selectedTypes, activeBbox, serverFilter);
     renderResults(resultsEl, results);
     renderFootprints(results);
   } catch (err) {

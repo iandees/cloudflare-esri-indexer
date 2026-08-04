@@ -204,3 +204,9 @@ main { padding: 1.5rem; max-width: 960px; margin: 0 auto; }
 
 .error-detail-list li { margin-top: 0.3rem; }
 .error-detail-url { font-family: var(--mono); word-break: break-all; }
+
+.server-filter-link { color: var(--text); text-decoration: none; }
+.server-filter-link:hover { text-decoration: underline; }
+.server-external-link { margin-left: 0.4rem; text-decoration: none; opacity: 0.6; }
+.server-external-link:hover { opacity: 1; }
+.server-url-secondary { font-family: var(--mono); font-size: 0.75rem; color: var(--text-muted); word-break: break-all; margin-top: 0.15rem; }

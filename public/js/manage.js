@@ -1,4 +1,6 @@
 import { submitServers, listServers, retryServer } from './api.js';
+import { navigateToSearchView } from './router.js';
+import { setBoxTextAndSearch } from './search.js';
 
 const SERVERS_POLL_INTERVAL_MS = 5000;
 const expandedErrorIds = new Set();
@@ -54,9 +56,25 @@ async function loadServers() {
         loadServers();
       });
     });
+    tbody.querySelectorAll('.server-filter-link').forEach((link) => {
+      link.addEventListener('click', (e) => {
+        e.preventDefault();
+        navigateToSearchView();
+        setBoxTextAndSearch(`server:${link.dataset.baseUrl}`);
+      });
+    });
   } catch (err) {
     tbody.innerHTML = `<tr><td colspan="5">Failed to load: ${escapeHtml(err.message)}</td></tr>`;
   }
+}
+
+function nameCell(server) {
+  const label = escapeHtml(server.name || server.base_url);
+  return `
+    <a href="#" class="server-filter-link" data-base-url="${escapeHtml(server.base_url)}">${label}</a>
+    <a href="${escapeHtml(server.base_url)}" target="_blank" rel="noopener" class="server-external-link" title="Open source site">↗</a>
+    ${server.name ? `<div class="server-url-secondary">${escapeHtml(server.base_url)}</div>` : ''}
+  `;
 }
 
 function rowHtml(server) {
@@ -85,7 +103,7 @@ function rowHtml(server) {
 
   return `
     <tr>
-      <td><a href="${escapeHtml(server.base_url)}" target="_blank" rel="noopener">${escapeHtml(server.base_url)}</a></td>
+      <td>${nameCell(server)}</td>
       <td><span class="status-badge ${server.status}">${server.status}</span>${errorToggle}</td>
       <td>${server.service_count ?? 0}</td>
       <td>${server.last_crawled_at ? new Date(server.last_crawled_at).toLocaleString() : '—'}</td>
