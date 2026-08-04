@@ -39,6 +39,7 @@ export function initMap(containerId, onSearchArea) {
       source: 'results',
       paint: { 'line-color': '#2563eb', 'line-width': 2 }
     });
+    lastSearchedBounds = currentBounds();
   });
 
   mapInstance.on('moveend', updateSearchAreaButtonVisibility);
