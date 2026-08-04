@@ -377,7 +377,7 @@ describe('reprojectExtentToWgs84', () => {
 });
 ```
 
-Note on the "does not re-fetch" test: `proj4.defs(...)` registrations are in-memory/module-level state that can persist across tests within this same test file (not just via the D1 cache). This test still meaningfully proves "a second lookup doesn't hit the network," which is the actual goal — it doesn't need to prove specifically *which* caching layer (in-memory vs. D1) prevented the fetch. The separate "persists the fetched def to the epsg_defs cache" test already independently proves the D1 side works.
+Note on the "does not re-fetch" test: the implementation caches solely via the `epsg_defs` D1 table (queried on every call, no in-memory/`proj4.defs()` registry layer — see the implementation note below on why). Since `beforeEach` clears `epsg_defs` before every test, this test unambiguously proves the D1 cache prevents a second fetch.
 
 - [ ] **Step 2: Run the tests to verify they fail**
 
@@ -425,16 +425,16 @@ export async function reprojectExtentToWgs84(db, wkid, extent) {
 }
 
 async function resolveProjDef(db, wkid) {
-  const defName = `EPSG:${wkid}`;
-
-  if (proj4.defs(defName)) {
-    return defName;
-  }
-
+  // Deliberately NOT using proj4.defs(`EPSG:${wkid}`) as a registry/cache: proj4
+  // has built-in auto-recognition for some EPSG codes (e.g. EPSG:326xx UTM zones),
+  // so proj4.defs('EPSG:32615') returns truthy even when never registered — that
+  // collision silently short-circuits the D1 cache and epsg.io fetch entirely.
+  // D1 (queried on every call) is the single source of truth; raw proj4 def
+  // strings are passed directly to proj4() rather than names, avoiding the
+  // global registry altogether.
   const cached = await db.prepare('SELECT proj4_def FROM epsg_defs WHERE wkid = ?1').bind(wkid).first();
   if (cached) {
-    proj4.defs(defName, cached.proj4_def);
-    return defName;
+    return cached.proj4_def;
   }
 
   let defString;
@@ -458,8 +458,7 @@ async function resolveProjDef(db, wkid) {
     'INSERT INTO epsg_defs (wkid, proj4_def, fetched_at) VALUES (?1, ?2, ?3) ON CONFLICT(wkid) DO NOTHING'
   ).bind(wkid, defString, new Date().toISOString()).run();
 
-  proj4.defs(defName, defString);
-  return defName;
+  return defString;
 }
 ```
 
