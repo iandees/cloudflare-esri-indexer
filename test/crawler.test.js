@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import * as arcgisModule from '../src/arcgis.js';
 import * as dbModule from '../src/db.js';
+import * as reprojectModule from '../src/reproject.js';
 import { crawlServer } from '../src/crawler.js';
 
 const env = { DB: {} };
@@ -10,7 +11,7 @@ const ROOT = 'https://host/rest/services';
 // entry-point's module graph under @cloudflare/vitest-pool-workers (src/crawler.js
 // is now reachable from src/index.js). Spying on the live module namespace object
 // works instead, since ES module bindings are shared/live across import sites.
-let fetchArcGISJson, updateServerStatus, upsertService, upsertLayers;
+let fetchArcGISJson, updateServerStatus, upsertService, upsertLayers, reprojectExtentToWgs84;
 
 beforeEach(() => {
   vi.restoreAllMocks();
@@ -18,6 +19,7 @@ beforeEach(() => {
   updateServerStatus = vi.spyOn(dbModule, 'updateServerStatus').mockResolvedValue(undefined);
   upsertService = vi.spyOn(dbModule, 'upsertService').mockResolvedValue(1);
   upsertLayers = vi.spyOn(dbModule, 'upsertLayers').mockResolvedValue(undefined);
+  reprojectExtentToWgs84 = vi.spyOn(reprojectModule, 'reprojectExtentToWgs84').mockResolvedValue(null);
 });
 
 describe('crawlServer — single service URL', () => {
@@ -41,6 +43,56 @@ describe('crawlServer — single service URL', () => {
     const finalCall = updateServerStatus.mock.calls.at(-1);
     expect(finalCall[2].status).toBe('done');
     expect(finalCall[2].serviceCount).toBe(1);
+  });
+
+  it('captures layer extent and calls reprojectExtentToWgs84 with the layer wkid, storing the result as bbox', async () => {
+    fetchArcGISJson.mockImplementation(async (url) => {
+      if (url === `${ROOT}/Foo/MapServer`) {
+        return { mapName: 'Foo', layers: [{ id: 0, name: 'Layer 0' }], tables: [] };
+      }
+      if (url === `${ROOT}/Foo/MapServer/0`) {
+        return {
+          name: 'Layer 0',
+          geometryType: 'esriGeometryPolygon',
+          fields: [],
+          extent: {
+            xmin: 478000, ymin: 4979000, xmax: 479000, ymax: 4980000,
+            spatialReference: { wkid: 32615 }
+          }
+        };
+      }
+      throw new Error(`unexpected url ${url}`);
+    });
+    reprojectExtentToWgs84.mockResolvedValue({ xmin: -93.4, ymin: 44.9, xmax: -93.3, ymax: 45.0 });
+
+    await crawlServer(env, 1, `${ROOT}/Foo/MapServer`);
+
+    expect(reprojectExtentToWgs84).toHaveBeenCalledWith(
+      env.DB, 32615, { xmin: 478000, ymin: 4979000, xmax: 479000, ymax: 4980000 }
+    );
+
+    const layerArg = upsertLayers.mock.calls[0][2][0];
+    expect(layerArg.extent).toEqual({ xmin: 478000, ymin: 4979000, xmax: 479000, ymax: 4980000 });
+    expect(layerArg.bbox).toEqual({ xmin: -93.4, ymin: 44.9, xmax: -93.3, ymax: 45.0 });
+  });
+
+  it('stores null extent/bbox for a layer with no extent, without calling reprojectExtentToWgs84', async () => {
+    fetchArcGISJson.mockImplementation(async (url) => {
+      if (url === `${ROOT}/Foo/MapServer`) {
+        return { mapName: 'Foo', layers: [{ id: 0, name: 'Layer 0' }], tables: [] };
+      }
+      if (url === `${ROOT}/Foo/MapServer/0`) {
+        return { name: 'Layer 0', geometryType: 'esriGeometryPoint', fields: [] };
+      }
+      throw new Error(`unexpected url ${url}`);
+    });
+
+    await crawlServer(env, 1, `${ROOT}/Foo/MapServer`);
+
+    expect(reprojectExtentToWgs84).not.toHaveBeenCalled();
+    const layerArg = upsertLayers.mock.calls[0][2][0];
+    expect(layerArg.extent).toBe(null);
+    expect(layerArg.bbox).toBe(null);
   });
 
   it('marks the server as errored when the single service URL is unreachable', async () => {
