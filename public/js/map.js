@@ -57,6 +57,15 @@ export function markSearchedBounds(bounds) {
   document.getElementById('searchThisArea').hidden = true;
 }
 
+export function setMapBounds(bounds) {
+  if (!mapInstance) return;
+  mapInstance.fitBounds(
+    [[bounds.xmin, bounds.ymin], [bounds.xmax, bounds.ymax]],
+    { animate: false }
+  );
+  lastSearchedBounds = bounds;
+}
+
 export function renderFootprints(results) {
   if (!mapInstance || !mapInstance.getSource('results')) return;
 
