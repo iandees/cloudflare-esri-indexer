@@ -266,6 +266,77 @@ describe('upsertService / upsertLayers / search', () => {
     const service = await env.DB.prepare('SELECT bbox_xmin FROM services WHERE id = ?1').bind(serviceId).first();
     expect(service.bbox_xmin).toBe(null);
   });
+
+  it('filters by bbox in bbox-only mode (no text query)', async () => {
+    const { id: serverId } = await submitServer(env.DB, 'https://host/rest/services', '2026-01-01T00:00:00Z');
+
+    const insideId = await upsertService(env.DB, {
+      serverId, url: 'https://host/rest/services/Inside/MapServer', name: 'Inside',
+      mapname: 'Inside', serviceIdentifier: 'Inside', serviceType: 'MapServer',
+      description: '', serviceDescription: '', docTitle: null, docSubject: null,
+      docCategory: null, docKeywords: null, currentVersion: '12', capabilities: '',
+      spatialReference: null, extent: null, authRequired: false, indexedAt: '2026-01-01T02:00:00Z'
+    });
+    await upsertLayers(env.DB, insideId, [{
+      layerId: 0, name: 'L', layerType: 'Feature Layer', geometryType: 'esriGeometryPoint',
+      description: '', displayField: null, minScale: 0, maxScale: 0, parentLayerId: null, fields: [],
+      extent: null, bbox: { xmin: -93.4, ymin: 44.9, xmax: -93.3, ymax: 45.0 }
+    }]);
+
+    const outsideId = await upsertService(env.DB, {
+      serverId, url: 'https://host/rest/services/Outside/MapServer', name: 'Outside',
+      mapname: 'Outside', serviceIdentifier: 'Outside', serviceType: 'MapServer',
+      description: '', serviceDescription: '', docTitle: null, docSubject: null,
+      docCategory: null, docKeywords: null, currentVersion: '12', capabilities: '',
+      spatialReference: null, extent: null, authRequired: false, indexedAt: '2026-01-01T02:00:00Z'
+    });
+    await upsertLayers(env.DB, outsideId, [{
+      layerId: 0, name: 'L', layerType: 'Feature Layer', geometryType: 'esriGeometryPoint',
+      description: '', displayField: null, minScale: 0, maxScale: 0, parentLayerId: null, fields: [],
+      extent: null, bbox: { xmin: 10, ymin: 10, xmax: 11, ymax: 11 }
+    }]);
+
+    const results = await search(env.DB, null, null, { xmin: -94, ymin: 44, xmax: -93, ymax: 46 });
+    expect(results).toHaveLength(1);
+    expect(results[0].url).toBe('https://host/rest/services/Inside/MapServer');
+    expect(results[0].bbox).toEqual({ xmin: -93.4, ymin: 44.9, xmax: -93.3, ymax: 45.0 });
+  });
+
+  it('never matches a bbox filter against a service with no bbox', async () => {
+    const { id: serverId } = await submitServer(env.DB, 'https://host/rest/services', '2026-01-01T00:00:00Z');
+    await upsertService(env.DB, {
+      serverId, url: 'https://host/rest/services/NoGeo/GPServer', name: 'NoGeo',
+      mapname: 'NoGeo', serviceIdentifier: 'NoGeo', serviceType: 'GPServer',
+      description: '', serviceDescription: '', docTitle: null, docSubject: null,
+      docCategory: null, docKeywords: null, currentVersion: '12', capabilities: '',
+      spatialReference: null, extent: null, authRequired: false, indexedAt: '2026-01-01T02:00:00Z'
+    });
+
+    const results = await search(env.DB, null, null, { xmin: -180, ymin: -90, xmax: 180, ymax: 90 });
+    expect(results).toHaveLength(0);
+  });
+
+  it('combines a text query with a bbox filter', async () => {
+    const { id: serverId } = await submitServer(env.DB, 'https://host/rest/services', '2026-01-01T00:00:00Z');
+    const serviceId = await upsertService(env.DB, {
+      serverId, url: 'https://host/rest/services/Parcel/MapServer', name: 'Parcel',
+      mapname: 'Parcel', serviceIdentifier: 'Parcel', serviceType: 'MapServer',
+      description: '', serviceDescription: '', docTitle: null, docSubject: null,
+      docCategory: null, docKeywords: null, currentVersion: '12', capabilities: '',
+      spatialReference: null, extent: null, authRequired: false, indexedAt: '2026-01-01T02:00:00Z'
+    });
+    await upsertLayers(env.DB, serviceId, [{
+      layerId: 0, name: 'Parcel Boundaries', layerType: 'Feature Layer', geometryType: 'esriGeometryPolygon',
+      description: '', displayField: null, minScale: 0, maxScale: 0, parentLayerId: null, fields: [],
+      extent: null, bbox: { xmin: -93.4, ymin: 44.9, xmax: -93.3, ymax: 45.0 }
+    }]);
+
+    const inBbox = await search(env.DB, 'Parcel', null, { xmin: -94, ymin: 44, xmax: -93, ymax: 46 });
+    expect(inBbox).toHaveLength(1);
+
+    const outOfBbox = await search(env.DB, 'Parcel', null, { xmin: 10, ymin: 10, xmax: 11, ymax: 11 });
+    expect(outOfBbox).toHaveLength(0);
+  });
 });
 
 describe('getServiceWithLayers', () => {
