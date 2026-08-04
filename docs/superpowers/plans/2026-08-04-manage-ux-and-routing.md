@@ -401,6 +401,7 @@ git commit -m "Add optional server name, settable at submission time"
 
 **Files:**
 - Modify: `wrangler.toml`
+- Modify: `src/index.js` (a small, necessary catch-all route — see Step 1's note on why `not_found_handling` alone doesn't work when a `main` Worker script is present)
 - Create: `public/js/router.js`
 - Modify: `public/js/search.js`
 - Modify: `public/js/map.js`
@@ -410,17 +411,31 @@ git commit -m "Add optional server name, settable at submission time"
 - Produces: `initRouter({ onSearchState })`, `navigateToSearchView()`, `syncSearchUrl({ q, type, bbox, server })`, all exported from `public/js/router.js`. `syncSearchUrl` and the state object it parses already handle a `server` field/param, even though nothing populates or consumes it until Task 4 — this task's router is fully generic infrastructure.
 - Consumed by: Task 4 (Manage's click-through calls `navigateToSearchView`; search.js's server-filter parsing extends `runSearch`'s existing call to `syncSearchUrl`).
 
-- [ ] **Step 1: Enable SPA fallback in `wrangler.toml`**
+- [ ] **Step 1: Enable SPA fallback in `wrangler.toml` and `src/index.js`**
 
-In the `[assets]` block, add `not_found_handling`:
+`not_found_handling = "single-page-application"` alone is **not sufficient** for this project: per Cloudflare's documented routing behavior, when a Worker has a `main` script (this project's Hono app does), an unmatched path is routed to the Worker script first — the assets `not_found_handling` fallback is only reached if the Worker itself explicitly defers to the assets binding for that request. Without that, Hono's own (un-routed) response wins and `/manage` 404s.
+
+In the `[assets]` block of `wrangler.toml`, add `not_found_handling` and a `binding`:
 
 ```toml
 [assets]
 directory = "public"
 not_found_handling = "single-page-application"
+binding = "ASSETS"
 ```
 
-This makes Cloudflare Workers serve `public/index.html` for any request path that doesn't match a real static file (e.g. `/manage`, or a direct-loaded `/?q=parcels`), instead of 404ing.
+In `src/index.js`, add a catch-all route *after* the existing `/api` mounts (so API routes still match first) and before the `export default { ... }` block:
+
+```js
+// Any non-API GET request that doesn't match a static asset file falls through here.
+// Defer to the ASSETS binding so the [assets] `not_found_handling = "single-page-application"`
+// config in wrangler.toml can serve public/index.html for client-side routes like /manage
+// or /?q=... — without this, Hono's own 404 handler would answer first and the SPA
+// fallback configured in wrangler.toml would never be reached.
+app.get('*', (c) => c.env.ASSETS.fetch(c.req.raw));
+```
+
+Note this only affects paths with no matching real file — requests for `/`, `/styles.css`, `/js/*.js`, etc. are already served directly by the assets layer without ever reaching the Worker (Cloudflare's default behavior), so this catch-all is only actually exercised by `/manage` and any other client-side-only route.
 
 - [ ] **Step 2: Create `public/js/router.js`**
 
