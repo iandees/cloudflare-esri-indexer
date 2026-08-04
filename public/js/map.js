@@ -31,13 +31,13 @@ export function initMap(containerId, onSearchArea) {
       id: 'results-fill',
       type: 'fill',
       source: 'results',
-      paint: { 'fill-color': '#2563eb', 'fill-opacity': 0.15 }
+      paint: { 'fill-color': '#2563eb', 'fill-opacity': 0.05 }
     });
     mapInstance.addLayer({
       id: 'results-outline',
       type: 'line',
       source: 'results',
-      paint: { 'line-color': '#2563eb', 'line-width': 2 }
+      paint: { 'line-color': '#2563eb', 'line-width': 1, 'line-opacity': 0.4 }
     });
     lastSearchedBounds = currentBounds();
   });
