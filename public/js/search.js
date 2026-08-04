@@ -1,4 +1,5 @@
 import { searchServices } from './api.js';
+import { renderFootprints, markSearchedBounds } from './map.js';
 
 const emojiMap = {
   MapServer: '🗺️', FeatureServer: '📝', ImageServer: '🖼️',
@@ -6,6 +7,7 @@ const emojiMap = {
 };
 
 let debounceTimer = null;
+let activeBbox = null;
 
 export function initSearchView() {
   const input = document.getElementById('searchQuery');
@@ -18,6 +20,12 @@ export function initSearchView() {
   filters.addEventListener('change', runSearch);
 }
 
+export function setActiveBboxAndSearch(bbox) {
+  activeBbox = bbox;
+  markSearchedBounds(bbox);
+  runSearch();
+}
+
 function getSelectedTypes() {
   return Array.from(document.querySelectorAll('#typeFilters input:checked')).map((cb) => cb.value);
 }
@@ -26,16 +34,18 @@ async function runSearch() {
   const query = document.getElementById('searchQuery').value.trim();
   const resultsEl = document.getElementById('searchResults');
 
-  if (!query) {
+  if (!query && !activeBbox) {
     resultsEl.innerHTML = '';
+    renderFootprints([]);
     return;
   }
 
   resultsEl.innerHTML = '<div class="loading-state">Searching…</div>';
 
   try {
-    const results = await searchServices(query, getSelectedTypes());
+    const results = await searchServices(query, getSelectedTypes(), activeBbox);
     renderResults(resultsEl, results);
+    renderFootprints(results);
   } catch (err) {
     resultsEl.innerHTML = `<div class="empty-state">Search failed: ${escapeHtml(err.message)}</div>`;
   }

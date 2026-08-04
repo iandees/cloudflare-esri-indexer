@@ -21,7 +21,8 @@
   "license": "ISC",
   "description": "ArcGIS REST service indexer using Cloudflare Workers and Hono",
   "dependencies": {
-    "hono": "^4.9.8"
+    "hono": "^4.9.8",
+    "proj4": "^2.21.0"
   },
   "devDependencies": {
     "@cloudflare/vitest-pool-workers": "^0.20.1",

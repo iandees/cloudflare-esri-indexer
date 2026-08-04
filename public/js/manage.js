@@ -49,9 +49,12 @@ async function loadServers() {
 
 function rowHtml(server) {
   const errorCount = server.crawl_errors ? server.crawl_errors.length : 0;
-  const retryBtn = server.status === 'error'
-    ? `<button class="retry-button" data-id="${server.id}">Retry</button>`
-    : '';
+  let retryBtn = '';
+  if (server.status === 'error') {
+    retryBtn = `<button class="retry-button" data-id="${server.id}">Retry</button>`;
+  } else if (server.status === 'done') {
+    retryBtn = `<button class="retry-button" data-id="${server.id}">Re-crawl</button>`;
+  }
   return `
     <tr>
       <td><a href="${escapeHtml(server.base_url)}" target="_blank" rel="noopener">${escapeHtml(server.base_url)}</a></td>

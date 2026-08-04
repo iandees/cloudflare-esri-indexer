@@ -78,7 +78,7 @@ Add this exported function (near `getArcGISBaseUrl`'s natural neighbors like `bu
 
 ```js
 export function getArcGISBaseUrl(url) {
-  const match = url.match(/^(https?:\/\/[^/]+\/.*?\/rest\/services)/);
+  const match = url.match(/^(https?:\/\/[^/]+\/(?:.*\/)?rest\/services)/);
   return match ? match[1] : null;
 }
 ```
@@ -377,7 +377,7 @@ describe('reprojectExtentToWgs84', () => {
 });
 ```
 
-Note on the "does not re-fetch" test: `proj4.defs(...)` registrations are in-memory/module-level state that can persist across tests within this same test file (not just via the D1 cache). This test still meaningfully proves "a second lookup doesn't hit the network," which is the actual goal — it doesn't need to prove specifically *which* caching layer (in-memory vs. D1) prevented the fetch. The separate "persists the fetched def to the epsg_defs cache" test already independently proves the D1 side works.
+Note on the "does not re-fetch" test: the implementation caches solely via the `epsg_defs` D1 table (queried on every call, no in-memory/`proj4.defs()` registry layer — see the implementation note below on why). Since `beforeEach` clears `epsg_defs` before every test, this test unambiguously proves the D1 cache prevents a second fetch.
 
 - [ ] **Step 2: Run the tests to verify they fail**
 
@@ -425,16 +425,16 @@ export async function reprojectExtentToWgs84(db, wkid, extent) {
 }
 
 async function resolveProjDef(db, wkid) {
-  const defName = `EPSG:${wkid}`;
-
-  if (proj4.defs(defName)) {
-    return defName;
-  }
-
+  // Deliberately NOT using proj4.defs(`EPSG:${wkid}`) as a registry/cache: proj4
+  // has built-in auto-recognition for some EPSG codes (e.g. EPSG:326xx UTM zones),
+  // so proj4.defs('EPSG:32615') returns truthy even when never registered — that
+  // collision silently short-circuits the D1 cache and epsg.io fetch entirely.
+  // D1 (queried on every call) is the single source of truth; raw proj4 def
+  // strings are passed directly to proj4() rather than names, avoiding the
+  // global registry altogether.
   const cached = await db.prepare('SELECT proj4_def FROM epsg_defs WHERE wkid = ?1').bind(wkid).first();
   if (cached) {
-    proj4.defs(defName, cached.proj4_def);
-    return defName;
+    return cached.proj4_def;
   }
 
   let defString;
@@ -458,8 +458,7 @@ async function resolveProjDef(db, wkid) {
     'INSERT INTO epsg_defs (wkid, proj4_def, fetched_at) VALUES (?1, ?2, ?3) ON CONFLICT(wkid) DO NOTHING'
   ).bind(wkid, defString, new Date().toISOString()).run();
 
-  proj4.defs(defName, defString);
-  return defName;
+  return defString;
 }
 ```
 
@@ -1126,9 +1125,11 @@ git commit -m "Capture and reproject layer footprints during crawling"
 In the `<head>`, after the existing `<link rel="stylesheet" href="/styles.css">` line, add:
 
 ```html
-    <link href="https://unpkg.com/maplibre-gl@6.1.0/dist/maplibre-gl.css" rel="stylesheet">
-    <script src="https://unpkg.com/maplibre-gl@6.1.0/dist/maplibre-gl.js"></script>
+    <link href="https://unpkg.com/maplibre-gl@5.24.0/dist/maplibre-gl.css" rel="stylesheet">
+    <script src="https://unpkg.com/maplibre-gl@5.24.0/dist/maplibre-gl.js"></script>
 ```
+
+Pinned to `5.24.0` (latest 5.x), not the newer `6.x` line: MapLibre GL JS dropped its UMD/global bundle starting in v6.0.0 (`dist/` only ships `.mjs` ESM files) — this project has no bundler and loads everything via plain `<script src>` tags expecting a global `maplibregl`, which only the 5.x (and earlier) UMD build provides. The `Map`/`NavigationControl`/`getBounds()`/GeoJSON source-layer API used below is stable across 4.x/5.x/6.x — only the build/packaging format differs.
 
 In the `#view-search` section, after the closing `</div>` of `.search-bar` and before `<div id="searchResults" class="results"></div>`, add:
 
@@ -1220,6 +1221,11 @@ export function initMap(containerId, onSearchArea) {
       source: 'results',
       paint: { 'line-color': '#2563eb', 'line-width': 2 }
     });
+    // Seed a baseline so the very first pan/zoom has something real to compare
+    // against — without this, lastSearchedBounds stays null forever (its only
+    // other writers are downstream of the button this flag is supposed to
+    // reveal), so the button could never appear via panning/zooming alone.
+    lastSearchedBounds = currentBounds();
   });
 
   mapInstance.on('moveend', updateSearchAreaButtonVisibility);

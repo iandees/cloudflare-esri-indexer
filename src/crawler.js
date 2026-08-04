@@ -4,6 +4,7 @@ import {
 } from './arcgis.js';
 import { mapWithConcurrency } from './concurrency.js';
 import { updateServerStatus, upsertService, upsertLayers } from './db.js';
+import { reprojectExtentToWgs84 } from './reproject.js';
 
 const LAYER_CONCURRENCY = 12;
 const SERVICE_CONCURRENCY = 6;
@@ -107,14 +108,14 @@ async function crawlService(env, serverId, serviceUrl, crawlErrors, isRoot) {
   ];
 
   const layers = await mapWithConcurrency(layerDefs, LAYER_CONCURRENCY, (layerDef) =>
-    fetchLayerDetail(serviceUrl, layerDef, crawlErrors)
+    fetchLayerDetail(env, serviceUrl, layerDef, crawlErrors)
   );
 
   await upsertLayers(env.DB, serviceId, layers);
   return true;
 }
 
-async function fetchLayerDetail(serviceUrl, layerDef, crawlErrors) {
+async function fetchLayerDetail(env, serviceUrl, layerDef, crawlErrors) {
   const layerUrl = serviceUrl.replace(/\/$/, '') + '/' + layerDef.id;
   let detail = {};
 
@@ -123,6 +124,14 @@ async function fetchLayerDetail(serviceUrl, layerDef, crawlErrors) {
   } catch (err) {
     crawlErrors.push({ url: layerUrl, reason: err.message });
   }
+
+  const extent = isFiniteExtent(detail.extent) ? {
+    xmin: detail.extent.xmin, ymin: detail.extent.ymin,
+    xmax: detail.extent.xmax, ymax: detail.extent.ymax
+  } : null;
+
+  const wkid = detail.extent?.spatialReference?.wkid || detail.extent?.spatialReference?.latestWkid || null;
+  const bbox = extent && wkid ? await reprojectExtentToWgs84(env.DB, wkid, extent) : null;
 
   return {
     layerId: layerDef.id,
@@ -134,6 +143,14 @@ async function fetchLayerDetail(serviceUrl, layerDef, crawlErrors) {
     minScale: layerDef.minScale ?? detail.minScale ?? null,
     maxScale: layerDef.maxScale ?? detail.maxScale ?? null,
     parentLayerId: normalizeParentLayerId(detail),
-    fields: (detail.fields || []).map((f) => ({ name: f.name, type: f.type, alias: f.alias, length: f.length }))
+    fields: (detail.fields || []).map((f) => ({ name: f.name, type: f.type, alias: f.alias, length: f.length })),
+    extent,
+    bbox
   };
+}
+
+function isFiniteExtent(extent) {
+  if (!extent) return false;
+  return [extent.xmin, extent.ymin, extent.xmax, extent.ymax]
+    .every((v) => typeof v === 'number' && Number.isFinite(v));
 }

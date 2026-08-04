@@ -6,7 +6,8 @@ import {
   buildServiceUrl,
   normalizeParentLayerId,
   isAuthRequiredError,
-  fetchArcGISJson
+  fetchArcGISJson,
+  getArcGISBaseUrl
 } from '../src/arcgis.js';
 
 const ROOT = 'https://sawyergis2.sawyercountygov.org/server/rest/services';
@@ -144,5 +145,31 @@ describe('fetchArcGISJson', () => {
 
     const result = await fetchArcGISJson('https://example.com/MapServer');
     expect(result.error.code).toBe(499);
+  });
+});
+
+describe('getArcGISBaseUrl', () => {
+  it('returns the root unchanged for a catalog root URL', () => {
+    expect(getArcGISBaseUrl(ROOT)).toBe(ROOT);
+  });
+
+  it('resolves a folder URL to the root', () => {
+    expect(getArcGISBaseUrl(`${ROOT}/Utilities`)).toBe(ROOT);
+  });
+
+  it('resolves a bare service URL to the root', () => {
+    expect(getArcGISBaseUrl(`${ROOT}/Political_Boundaries/MapServer`)).toBe(ROOT);
+  });
+
+  it('resolves a specific layer URL to the root', () => {
+    expect(getArcGISBaseUrl(`${ROOT}/HennepinData/TRANSPORTATION/MapServer/0`)).toBe(ROOT);
+  });
+
+  it('handles a trailing slash on the root', () => {
+    expect(getArcGISBaseUrl(`${ROOT}/`)).toBe(ROOT);
+  });
+
+  it('returns null when there is no /rest/services segment', () => {
+    expect(getArcGISBaseUrl('https://example.com/not-arcgis')).toBe(null);
   });
 });

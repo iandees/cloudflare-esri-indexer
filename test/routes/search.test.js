@@ -49,6 +49,33 @@ describe('GET /search', () => {
   });
 });
 
+describe('GET /search with bbox', () => {
+  it('returns [] when neither q nor bbox is given', async () => {
+    const res = await searchRouter.request('/search', {}, env);
+    expect(await res.json()).toEqual([]);
+  });
+
+  it('does not short-circuit to [] when bbox is given without q', async () => {
+    const serviceId = await seedService();
+    await env.DB.prepare('UPDATE services SET bbox_xmin=-93.4, bbox_ymin=44.9, bbox_xmax=-93.3, bbox_ymax=45.0 WHERE id=?1')
+      .bind(serviceId).run();
+
+    const res = await searchRouter.request('/search?bbox=-94,44,-93,46', {}, env);
+    const body = await res.json();
+    expect(body).toHaveLength(1);
+  });
+
+  it('returns 400 for a malformed bbox param', async () => {
+    const res = await searchRouter.request('/search?q=Parcel&bbox=not,a,valid,bbox', {}, env);
+    expect(res.status).toBe(400);
+  });
+
+  it('returns 400 for a bbox with the wrong number of parts', async () => {
+    const res = await searchRouter.request('/search?q=Parcel&bbox=1,2,3', {}, env);
+    expect(res.status).toBe(400);
+  });
+});
+
 describe('GET /services/:id', () => {
   it('returns 404 for an unknown id', async () => {
     const res = await searchRouter.request('/services/999999', {}, env);

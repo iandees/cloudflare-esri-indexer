@@ -1,11 +1,13 @@
 import { getStats } from './api.js';
-import { initSearchView } from './search.js';
+import { initSearchView, setActiveBboxAndSearch } from './search.js';
 import { initManageView } from './manage.js';
+import { initMap } from './map.js';
 
 document.addEventListener('DOMContentLoaded', () => {
   initTabs();
   initSearchView();
   initManageView();
+  initMap('resultsMap', setActiveBboxAndSearch);
   loadStats();
 });
 

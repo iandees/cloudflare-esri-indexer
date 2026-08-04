@@ -30,6 +30,11 @@ export function buildServiceUrl(rootUrl, serviceName, serviceType) {
   return baseUrl + '/' + serviceName + (serviceType ? '/' + serviceType : '');
 }
 
+export function getArcGISBaseUrl(url) {
+  const match = url.match(/^(https?:\/\/[^/]+\/(?:.*\/)?rest\/services)/);
+  return match ? match[1] : null;
+}
+
 export function normalizeParentLayerId(layerJson) {
   if (layerJson.parentLayer && typeof layerJson.parentLayer.id === 'number') {
     return layerJson.parentLayer.id;

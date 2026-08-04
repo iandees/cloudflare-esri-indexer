@@ -119,22 +119,33 @@ export async function upsertLayers(db, serviceId, layers) {
   ];
 
   for (const layer of layers) {
+    const extent = layer.extent || {};
+    const bbox = layer.bbox || {};
+
     statements.push(
       db.prepare(`
         INSERT INTO layers (
           service_id, layer_id, name, layer_type, geometry_type, description,
-          display_field, min_scale, max_scale, parent_layer_id, fields
-        ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)
+          display_field, min_scale, max_scale, parent_layer_id, fields,
+          extent_xmin, extent_ymin, extent_xmax, extent_ymax,
+          bbox_xmin, bbox_ymin, bbox_xmax, bbox_ymax
+        ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19)
         ON CONFLICT(service_id, layer_id) DO UPDATE SET
           name = excluded.name, layer_type = excluded.layer_type,
           geometry_type = excluded.geometry_type, description = excluded.description,
           display_field = excluded.display_field, min_scale = excluded.min_scale,
           max_scale = excluded.max_scale, parent_layer_id = excluded.parent_layer_id,
-          fields = excluded.fields
+          fields = excluded.fields,
+          extent_xmin = excluded.extent_xmin, extent_ymin = excluded.extent_ymin,
+          extent_xmax = excluded.extent_xmax, extent_ymax = excluded.extent_ymax,
+          bbox_xmin = excluded.bbox_xmin, bbox_ymin = excluded.bbox_ymin,
+          bbox_xmax = excluded.bbox_xmax, bbox_ymax = excluded.bbox_ymax
       `).bind(
         serviceId, layer.layerId, layer.name, layer.layerType, layer.geometryType,
         layer.description, layer.displayField, layer.minScale, layer.maxScale,
-        layer.parentLayerId, layer.fields ? JSON.stringify(layer.fields) : '[]'
+        layer.parentLayerId, layer.fields ? JSON.stringify(layer.fields) : '[]',
+        extent.xmin ?? null, extent.ymin ?? null, extent.xmax ?? null, extent.ymax ?? null,
+        bbox.xmin ?? null, bbox.ymin ?? null, bbox.xmax ?? null, bbox.ymax ?? null
       )
     );
 
@@ -147,40 +158,98 @@ export async function upsertLayers(db, serviceId, layers) {
     );
   }
 
+  statements.push(
+    db.prepare(`
+      UPDATE services SET
+        bbox_xmin = (SELECT MIN(bbox_xmin) FROM layers WHERE service_id = ?1 AND bbox_xmin IS NOT NULL),
+        bbox_ymin = (SELECT MIN(bbox_ymin) FROM layers WHERE service_id = ?1 AND bbox_ymin IS NOT NULL),
+        bbox_xmax = (SELECT MAX(bbox_xmax) FROM layers WHERE service_id = ?1 AND bbox_xmax IS NOT NULL),
+        bbox_ymax = (SELECT MAX(bbox_ymax) FROM layers WHERE service_id = ?1 AND bbox_ymax IS NOT NULL)
+      WHERE id = ?1
+    `).bind(serviceId)
+  );
+
   await db.batch(statements);
 }
 
-export async function search(db, query, typeFilter) {
+export async function search(db, query, typeFilter, bbox) {
   const typeFilterJson = typeFilter && typeFilter.length > 0 ? JSON.stringify(typeFilter) : null;
+  const bboxXmin = bbox ? bbox.xmin : null;
+  const bboxXmax = bbox ? bbox.xmax : null;
+  const bboxYmin = bbox ? bbox.ymin : null;
+  const bboxYmax = bbox ? bbox.ymax : null;
 
-  const { results } = await db.prepare(`
-    SELECT f.service_id, f.layer_id, f.kind, f.title,
-           s.url, s.name, s.service_identifier, s.service_type, s.indexed_at
-    FROM search_fts f
-    JOIN services s ON s.id = f.service_id
-    WHERE search_fts MATCH ?1
-      AND (?2 IS NULL OR lower(s.service_type) IN (SELECT value FROM json_each(?2)))
-    ORDER BY bm25(search_fts)
-    LIMIT 200
-  `).bind(toMatchQuery(query), typeFilterJson).all();
+  if (query) {
+    const { results } = await db.prepare(`
+      SELECT f.service_id, f.layer_id, f.kind, f.title,
+             s.url, s.name, s.service_identifier, s.service_type, s.indexed_at,
+             s.bbox_xmin, s.bbox_ymin, s.bbox_xmax, s.bbox_ymax
+      FROM search_fts f
+      JOIN services s ON s.id = f.service_id
+      WHERE search_fts MATCH ?1
+        AND (?2 IS NULL OR lower(s.service_type) IN (SELECT value FROM json_each(?2)))
+        AND (
+          ?3 IS NULL OR (
+            s.bbox_xmax IS NOT NULL AND s.bbox_xmin IS NOT NULL AND
+            s.bbox_ymax IS NOT NULL AND s.bbox_ymin IS NOT NULL AND
+            s.bbox_xmax >= ?3 AND s.bbox_xmin <= ?4 AND s.bbox_ymax >= ?5 AND s.bbox_ymin <= ?6
+          )
+        )
+      ORDER BY bm25(search_fts)
+      LIMIT 200
+    `).bind(toMatchQuery(query), typeFilterJson, bboxXmin, bboxXmax, bboxYmin, bboxYmax).all();
 
-  const grouped = new Map();
-  for (const row of results) {
-    if (!grouped.has(row.service_id)) {
-      grouped.set(row.service_id, {
-        url: row.url,
-        name: row.name,
-        serviceIdentifier: row.service_identifier,
-        serviceType: row.service_type,
-        indexedAt: row.indexed_at,
-        matchingLayers: []
-      });
+    const grouped = new Map();
+    for (const row of results) {
+      if (!grouped.has(row.service_id)) {
+        grouped.set(row.service_id, {
+          url: row.url,
+          name: row.name,
+          serviceIdentifier: row.service_identifier,
+          serviceType: row.service_type,
+          indexedAt: row.indexed_at,
+          bbox: rowBbox(row),
+          matchingLayers: []
+        });
+      }
+      if (row.kind === 'layer') {
+        grouped.get(row.service_id).matchingLayers.push(row.title);
+      }
     }
-    if (row.kind === 'layer') {
-      grouped.get(row.service_id).matchingLayers.push(row.title);
-    }
+    return [...grouped.values()];
   }
-  return [...grouped.values()];
+
+  if (bbox) {
+    const { results } = await db.prepare(`
+      SELECT url, name, service_identifier, service_type, indexed_at,
+             bbox_xmin, bbox_ymin, bbox_xmax, bbox_ymax
+      FROM services
+      WHERE bbox_xmax IS NOT NULL AND bbox_xmin IS NOT NULL AND
+            bbox_ymax IS NOT NULL AND bbox_ymin IS NOT NULL AND
+            bbox_xmax >= ?1 AND bbox_xmin <= ?2 AND bbox_ymax >= ?3 AND bbox_ymin <= ?4
+        AND (?5 IS NULL OR lower(service_type) IN (SELECT value FROM json_each(?5)))
+      LIMIT 200
+    `).bind(bboxXmin, bboxXmax, bboxYmin, bboxYmax, typeFilterJson).all();
+
+    return results.map((row) => ({
+      url: row.url,
+      name: row.name,
+      serviceIdentifier: row.service_identifier,
+      serviceType: row.service_type,
+      indexedAt: row.indexed_at,
+      bbox: rowBbox(row),
+      matchingLayers: []
+    }));
+  }
+
+  return [];
+}
+
+function rowBbox(row) {
+  if (row.bbox_xmin == null || row.bbox_ymin == null || row.bbox_xmax == null || row.bbox_ymax == null) {
+    return null;
+  }
+  return { xmin: row.bbox_xmin, ymin: row.bbox_ymin, xmax: row.bbox_xmax, ymax: row.bbox_ymax };
 }
 
 export async function getServiceWithLayers(db, id) {
