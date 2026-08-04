@@ -101,12 +101,16 @@ export async function upsertService(db, service) {
     service.docTitle, service.docSubject, service.docCategory, service.docKeywords
   ].filter(Boolean).join(' ');
 
+  // A service's search_fts row always uses rowid = its service id (layer rows use a negative
+  // rowid — see upsertLayers). That lets us delete/insert by rowid, an O(1) FTS5 fast path,
+  // instead of filtering on service_id, which is an UNINDEXED FTS5 column and would otherwise
+  // force a full table scan on every single crawl.
   await db.batch([
-    db.prepare('DELETE FROM search_fts WHERE service_id = ?1 AND layer_id IS NULL').bind(serviceId),
+    db.prepare('DELETE FROM search_fts WHERE rowid = ?1').bind(serviceId),
     db.prepare(
-      `INSERT INTO search_fts (title, body, kind, service_id, layer_id)
-       VALUES (?1, ?2, 'service', ?3, NULL)`
-    ).bind(service.name || service.serviceIdentifier || '', searchBody, serviceId)
+      `INSERT INTO search_fts (rowid, title, body, kind, service_id, layer_id)
+       VALUES (?1, ?2, ?3, 'service', ?4, NULL)`
+    ).bind(serviceId, service.name || service.serviceIdentifier || '', searchBody, serviceId)
   ]);
 
   return serviceId;
@@ -115,17 +119,22 @@ export async function upsertService(db, service) {
 export async function upsertLayers(db, serviceId, layers) {
   const currentLayerIds = JSON.stringify(layers.map((l) => l.layerId));
 
-  const statements = [
+  // Ids of layers about to disappear (no longer present on this crawl) — needed so their
+  // search_fts rows (rowid = -layers.id, see below) can be cleaned up.
+  const { results: removedLayers } = await db.prepare(
+    `SELECT id FROM layers WHERE service_id = ?1 AND layer_id NOT IN (SELECT value FROM json_each(?2))`
+  ).bind(serviceId, currentLayerIds).all();
+
+  const layerStatements = [
     db.prepare(`DELETE FROM layers WHERE service_id = ?1 AND layer_id NOT IN (SELECT value FROM json_each(?2))`)
-      .bind(serviceId, currentLayerIds),
-    db.prepare(`DELETE FROM search_fts WHERE service_id = ?1 AND kind = 'layer'`).bind(serviceId)
+      .bind(serviceId, currentLayerIds)
   ];
 
   for (const layer of layers) {
     const extent = layer.extent || {};
     const bbox = layer.bbox || {};
 
-    statements.push(
+    layerStatements.push(
       db.prepare(`
         INSERT INTO layers (
           service_id, layer_id, name, layer_type, geometry_type, description,
@@ -143,6 +152,7 @@ export async function upsertLayers(db, serviceId, layers) {
           extent_xmax = excluded.extent_xmax, extent_ymax = excluded.extent_ymax,
           bbox_xmin = excluded.bbox_xmin, bbox_ymin = excluded.bbox_ymin,
           bbox_xmax = excluded.bbox_xmax, bbox_ymax = excluded.bbox_ymax
+        RETURNING id
       `).bind(
         serviceId, layer.layerId, layer.name, layer.layerType, layer.geometryType,
         layer.description, layer.displayField, layer.minScale, layer.maxScale,
@@ -151,17 +161,33 @@ export async function upsertLayers(db, serviceId, layers) {
         bbox.xmin ?? null, bbox.ymin ?? null, bbox.xmax ?? null, bbox.ymax ?? null
       )
     );
-
-    const layerBody = [layer.description, layer.displayField].filter(Boolean).join(' ');
-    statements.push(
-      db.prepare(
-        `INSERT INTO search_fts (title, body, kind, service_id, layer_id)
-         VALUES (?1, ?2, 'layer', ?3, ?4)`
-      ).bind(layer.name || '', layerBody, serviceId, layer.layerId)
-    );
   }
 
-  statements.push(
+  const layerBatchResults = await db.batch(layerStatements);
+  // layerBatchResults[0] is the DELETE result; one upsert result follows per layer, in order.
+  const layerIds = layers.map((_, i) => layerBatchResults[i + 1].results[0].id);
+
+  // A layer's search_fts row always uses rowid = -(layers.id), the negative range keeping it
+  // disjoint from services' rowids (see upsertService). Deleting/inserting by rowid is an O(1)
+  // FTS5 fast path, unlike filtering on service_id/kind, which are UNINDEXED FTS5 columns and
+  // would otherwise force a full table scan on every single crawl.
+  const ftsStatements = removedLayers.map((removed) =>
+    db.prepare('DELETE FROM search_fts WHERE rowid = ?1').bind(-removed.id)
+  );
+
+  layers.forEach((layer, i) => {
+    const ftsRowid = -layerIds[i];
+    const layerBody = [layer.description, layer.displayField].filter(Boolean).join(' ');
+    ftsStatements.push(db.prepare('DELETE FROM search_fts WHERE rowid = ?1').bind(ftsRowid));
+    ftsStatements.push(
+      db.prepare(
+        `INSERT INTO search_fts (rowid, title, body, kind, service_id, layer_id)
+         VALUES (?1, ?2, ?3, 'layer', ?4, ?5)`
+      ).bind(ftsRowid, layer.name || '', layerBody, serviceId, layer.layerId)
+    );
+  });
+
+  ftsStatements.push(
     db.prepare(`
       UPDATE services SET
         bbox_xmin = (SELECT MIN(bbox_xmin) FROM layers WHERE service_id = ?1 AND bbox_xmin IS NOT NULL),
@@ -172,7 +198,7 @@ export async function upsertLayers(db, serviceId, layers) {
     `).bind(serviceId)
   );
 
-  await db.batch(statements);
+  await db.batch(ftsStatements);
 }
 
 const SAMPLE_LAYER_COUNT = 5;
