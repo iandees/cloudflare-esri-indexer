@@ -8,9 +8,20 @@ const FETCH_TIMEOUT_MS = 5000;
 // some EPSG codes (e.g. EPSG:326xx UTM zones), so proj4.defs('EPSG:32615')
 // returns truthy even when we've never registered it ourselves — that
 // collision would short-circuit our D1 cache and epsg.io fetch entirely.
-// D1 (queried on every call) is the single source of truth for caching;
-// we pass raw proj4 def strings directly to proj4() rather than names,
-// which avoids the global registry altogether.
+// D1 (queried at most once per wkid per isolate, see defCache below) is the
+// single source of truth for caching; we pass raw proj4 def strings directly
+// to proj4() rather than names, which avoids the global registry altogether.
+
+// Per-isolate in-memory cache, keyed by wkid, storing a Promise<string|null>.
+// Collapses concurrent lookups for the same wkid (very common — a crawl's
+// layers usually share one wkid) into a single D1 read / epsg.io fetch,
+// instead of one D1 round trip per layer and a thundering herd against
+// epsg.io on a cold cache. Exported reset hook is for tests only.
+const defCache = new Map();
+
+export function _clearProjDefCacheForTests() {
+  defCache.clear();
+}
 
 export async function reprojectExtentToWgs84(db, wkid, extent) {
   if (!wkid || !extent) return null;
@@ -45,7 +56,22 @@ export async function reprojectExtentToWgs84(db, wkid, extent) {
 }
 
 async function resolveProjDef(db, wkid) {
-  const cached = await db.prepare('SELECT proj4_def FROM epsg_defs WHERE wkid = ?1').bind(wkid).first();
+  if (defCache.has(wkid)) {
+    return defCache.get(wkid);
+  }
+
+  const promise = loadProjDef(db, wkid);
+  defCache.set(wkid, promise);
+  return promise;
+}
+
+async function loadProjDef(db, wkid) {
+  let cached;
+  try {
+    cached = await db.prepare('SELECT proj4_def FROM epsg_defs WHERE wkid = ?1').bind(wkid).first();
+  } catch {
+    cached = null;
+  }
   if (cached) {
     return cached.proj4_def;
   }
@@ -67,9 +93,14 @@ async function resolveProjDef(db, wkid) {
     return null;
   }
 
-  await db.prepare(
-    'INSERT INTO epsg_defs (wkid, proj4_def, fetched_at) VALUES (?1, ?2, ?3) ON CONFLICT(wkid) DO NOTHING'
-  ).bind(wkid, defString, new Date().toISOString()).run();
+  try {
+    await db.prepare(
+      'INSERT INTO epsg_defs (wkid, proj4_def, fetched_at) VALUES (?1, ?2, ?3) ON CONFLICT(wkid) DO NOTHING'
+    ).bind(wkid, defString, new Date().toISOString()).run();
+  } catch {
+    // Non-fatal — we still have the resolved def for this call, we just
+    // failed to persist it. A later crawl (fresh isolate) will re-fetch.
+  }
 
   return defString;
 }

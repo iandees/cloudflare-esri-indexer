@@ -1,12 +1,13 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { env } from 'cloudflare:workers';
-import { reprojectExtentToWgs84 } from '../src/reproject.js';
+import { reprojectExtentToWgs84, _clearProjDefCacheForTests } from '../src/reproject.js';
 
 const UTM15N_WKID = 32615;
 const UTM15N_DEF = '+proj=utm +zone=15 +datum=WGS84 +units=m +no_defs';
 
 beforeEach(async () => {
   await env.DB.prepare('DELETE FROM epsg_defs').run();
+  _clearProjDefCacheForTests();
   vi.stubGlobal('fetch', vi.fn());
 });
 
