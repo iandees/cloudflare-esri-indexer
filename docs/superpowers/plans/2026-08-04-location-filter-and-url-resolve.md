@@ -1221,6 +1221,11 @@ export function initMap(containerId, onSearchArea) {
       source: 'results',
       paint: { 'line-color': '#2563eb', 'line-width': 2 }
     });
+    // Seed a baseline so the very first pan/zoom has something real to compare
+    // against — without this, lastSearchedBounds stays null forever (its only
+    // other writers are downstream of the button this flag is supposed to
+    // reveal), so the button could never appear via panning/zooming alone.
+    lastSearchedBounds = currentBounds();
   });
 
   mapInstance.on('moveend', updateSearchAreaButtonVisibility);
