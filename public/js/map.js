@@ -74,7 +74,7 @@ export function renderFootprints(results) {
     .filter((r) => r.bbox)
     .map((r) => ({
       type: 'Feature',
-      properties: { name: r.serviceIdentifier || r.name || r.url },
+      properties: { name: r.serviceIdentifier || r.name || r.url, url: r.url },
       geometry: {
         type: 'Polygon',
         coordinates: [[
@@ -88,6 +88,27 @@ export function renderFootprints(results) {
     }));
 
   mapInstance.getSource('results').setData({ type: 'FeatureCollection', features });
+}
+
+export function setHoveredResult(url) {
+  if (!mapInstance || !mapInstance.getLayer('results-fill') || !mapInstance.getLayer('results-outline')) return;
+
+  if (url == null) {
+    mapInstance.setPaintProperty('results-fill', 'fill-opacity', 0.15);
+    mapInstance.setPaintProperty('results-outline', 'line-width', 2);
+    mapInstance.setPaintProperty('results-outline', 'line-color', '#2563eb');
+    return;
+  }
+
+  mapInstance.setPaintProperty('results-fill', 'fill-opacity', [
+    'case', ['==', ['get', 'url'], url], 0.35, 0.15
+  ]);
+  mapInstance.setPaintProperty('results-outline', 'line-width', [
+    'case', ['==', ['get', 'url'], url], 4, 2
+  ]);
+  mapInstance.setPaintProperty('results-outline', 'line-color', [
+    'case', ['==', ['get', 'url'], url], '#1d4ed8', '#2563eb'
+  ]);
 }
 
 function currentBounds() {

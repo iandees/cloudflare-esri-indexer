@@ -1,5 +1,5 @@
 import { searchServices } from './api.js';
-import { renderFootprints, markSearchedBounds, setMapBounds } from './map.js';
+import { renderFootprints, markSearchedBounds, setMapBounds, setHoveredResult } from './map.js';
 import { syncSearchUrl } from './router.js';
 
 const emojiMap = {
@@ -115,6 +115,12 @@ function renderResults(container, results) {
       </div>
     `;
   }).join('');
+
+  container.querySelectorAll('.result-card').forEach((card, i) => {
+    const service = results[i];
+    card.addEventListener('mouseenter', () => setHoveredResult(service.url));
+    card.addEventListener('mouseleave', () => setHoveredResult(null));
+  });
 }
 
 function escapeHtml(text) {
