@@ -443,13 +443,14 @@ Note this only affects paths with no matching real file — requests for `/`, `/
 const ALL_TYPES = ['mapserver', 'featureserver', 'imageserver', 'geocodeserver', 'networkserver', 'globeserver', 'gpserver'];
 
 let onSearchStateChange = null;
+let lastSearchPath = '/';
 
 export function initRouter({ onSearchState }) {
   onSearchStateChange = onSearchState;
 
   document.querySelectorAll('.tab-button').forEach((btn) => {
     btn.addEventListener('click', () => {
-      const path = btn.dataset.view === 'manage' ? '/manage' : '/';
+      const path = btn.dataset.view === 'manage' ? '/manage' : lastSearchPath;
       if (window.location.pathname + window.location.search === path) return;
       window.history.pushState({}, '', path);
       applyCurrentLocation();
@@ -473,6 +474,7 @@ export function syncSearchUrl({ q, type, bbox, server }) {
   if (current === target) return;
   window.history.pushState({}, '', target);
   updateActiveTab('search');
+  lastSearchPath = target;
 }
 
 function updateActiveTab(view) {
@@ -485,14 +487,17 @@ function applyCurrentLocation() {
   const view = path === '/manage' ? 'manage' : 'search';
   updateActiveTab(view);
 
-  if (view === 'search' && onSearchStateChange) {
-    const params = new URLSearchParams(window.location.search);
-    onSearchStateChange({
-      q: params.get('q') || '',
-      type: params.has('type') ? params.get('type').split(',').filter(Boolean) : null,
-      bbox: params.get('bbox') || null,
-      server: params.get('server') || null
-    });
+  if (view === 'search') {
+    lastSearchPath = path + window.location.search;
+    if (onSearchStateChange) {
+      const params = new URLSearchParams(window.location.search);
+      onSearchStateChange({
+        q: params.get('q') || '',
+        type: params.has('type') ? params.get('type').split(',').filter(Boolean) : null,
+        bbox: params.get('bbox') || null,
+        server: params.get('server') || null
+      });
+    }
   }
 }
 
@@ -512,6 +517,8 @@ function isAllTypes(type) {
 ```
 
 **Design note (read before implementing):** `syncSearchUrl` intentionally does NOT call `applyCurrentLocation()` (which would re-derive search state from the URL and call `onSearchStateChange` again) — it only pushes history and fixes up the active-tab class. This is deliberate: `syncSearchUrl` is called *after* a search has already run and the UI already reflects the new state (see Step 3 below), so re-deriving and re-applying that same state from the URL it just wrote would trigger a second, redundant search execution. Only `applyCurrentLocation()` (used for actual navigation: initial load, `popstate`, tab clicks, `navigateToSearchView`) needs to derive-and-apply, because those are the cases where the UI does NOT already reflect the target state.
+
+**Design note — preserving search state across tab switches:** the Search tab button must NOT unconditionally navigate to bare `/` — a user who switches to Manage mid-search and clicks back to Search expects their query/filters/bbox still there, not a wipe. `lastSearchPath` is the module-local memory of "the last URL the search view actually showed": it's updated in two places — `applyCurrentLocation()` (whenever the resolved view is `search`, covering initial load, `popstate`, and `navigateToSearchView`) and `syncSearchUrl()` (after a user-driven search pushes a new URL, since that path doesn't go through `applyCurrentLocation()` — see the note above). The Search tab button then navigates to `lastSearchPath` instead of a hardcoded `/`.
 
 - [ ] **Step 3: Update `public/js/search.js`**
 
@@ -612,9 +619,12 @@ export function setMapBounds(bounds) {
     [[bounds.xmin, bounds.ymin], [bounds.xmax, bounds.ymax]],
     { animate: false }
   );
-  lastSearchedBounds = bounds;
+  lastSearchedBounds = currentBounds();
+  document.getElementById('searchThisArea').hidden = true;
 }
 ```
+
+**Design note — why not `lastSearchedBounds = bounds`:** with `{ animate: false }`, MapLibre's `fitBounds` fires `moveend` *synchronously*, inside the `fitBounds()` call itself — before any code after it runs. That `moveend` fires `updateSearchAreaButtonVisibility`, which compares against whatever `lastSearchedBounds` held *before* this call (stale). Assigning `lastSearchedBounds` and explicitly hiding the button immediately after `fitBounds()` returns corrects the button state regardless of what that transient synchronous handler did. Separately, `bounds` (the requested bbox) is never exactly the actual fitted viewport — `fitBounds` pads to the map's aspect ratio — so the stored value must be `currentBounds()` (the real resulting viewport, via the existing `currentBounds()` helper below), not the requested `bounds`, or the button would spuriously reappear on the very next `moveend` even with no further user panning.
 
 Then in `search.js`'s `applySearchState` (Step 3), change:
 
