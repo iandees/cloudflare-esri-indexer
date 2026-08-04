@@ -1,4 +1,4 @@
-import { submitServers, listServers, retryServer } from './api.js';
+import { submitServers, listServers, retryServer, getStats } from './api.js';
 import { navigateToSearchView } from './router.js';
 import { setBoxTextAndSearch } from './search.js';
 
@@ -8,7 +8,10 @@ const expandedErrorIds = new Set();
 export function initManageView() {
   document.getElementById('submitForm').addEventListener('submit', onSubmit);
   loadServers();
-  setInterval(loadServers, SERVERS_POLL_INTERVAL_MS);
+  setInterval(() => {
+    loadServers();
+    loadStats();
+  }, SERVERS_POLL_INTERVAL_MS);
 }
 
 async function onSubmit(event) {
@@ -125,4 +128,14 @@ function escapeHtml(text) {
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#39;');
+}
+
+export async function loadStats() {
+  try {
+    const stats = await getStats();
+    document.getElementById('statServers').textContent = stats.totalServers ?? 0;
+    document.getElementById('statServices').textContent = stats.totalServices ?? 0;
+  } catch {
+    // Stats are non-critical — leave the placeholder dashes on failure.
+  }
 }
