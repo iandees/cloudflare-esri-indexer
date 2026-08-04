@@ -1188,7 +1188,7 @@ describe('crawlServer — single service URL', () => {
 
     expect(upsertService).toHaveBeenCalledTimes(1);
     expect(upsertLayers).toHaveBeenCalledTimes(1);
-    expect(upsertLayers.mock.calls[0][1][0].name).toBe('Layer 0');
+    expect(upsertLayers.mock.calls[0][2][0].name).toBe('Layer 0');
 
     const finalCall = updateServerStatus.mock.calls.at(-1);
     expect(finalCall[2].status).toBe('done');
@@ -1211,7 +1211,7 @@ describe('crawlServer — single service URL', () => {
 
     await crawlServer(env, 1, `${ROOT}/Foo/MapServer`);
 
-    expect(upsertService).toHaveBeenCalledWith(expect.objectContaining({ authRequired: true }));
+    expect(upsertService).toHaveBeenCalledWith(env.DB, expect.objectContaining({ authRequired: true }));
     expect(upsertLayers).not.toHaveBeenCalled();
     expect(updateServerStatus.mock.calls.at(-1)[2].status).toBe('done');
   });
@@ -1258,7 +1258,7 @@ describe('crawlServer — catalog URL', () => {
         return { services: [], folders: ['SubFolder'] };
       }
       if (url === `${ROOT}/SubFolder`) {
-        return { services: [{ name: 'Nested', type: 'FeatureServer' }], folders: [] };
+        return { services: [{ name: 'SubFolder/Nested', type: 'FeatureServer' }], folders: [] };
       }
       if (url === `${ROOT}/SubFolder/Nested/FeatureServer`) {
         return { mapName: 'Nested', layers: [], tables: [] };
@@ -1312,7 +1312,7 @@ describe('crawlServer — layer-level failures', () => {
     await crawlServer(env, 1, `${ROOT}/Foo/MapServer`);
 
     expect(upsertLayers).toHaveBeenCalledTimes(1);
-    expect(upsertLayers.mock.calls[0][1][0]).toMatchObject({ layerId: 0, name: 'Layer 0' });
+    expect(upsertLayers.mock.calls[0][2][0]).toMatchObject({ layerId: 0, name: 'Layer 0' });
 
     const finalCall = updateServerStatus.mock.calls.at(-1);
     expect(finalCall[2].crawlErrors).toEqual([
