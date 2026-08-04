@@ -32,7 +32,7 @@
 - Modify: `package.json`
 
 **Interfaces:**
-- Produces: a `DB` D1 binding (available as `env.DB` / `c.env.DB` at runtime, and as `env.DB` via `cloudflare:test` in tests) with the full schema applied, migrated. All later tasks depend on this.
+- Produces: a `DB` D1 binding (available as `env.DB` / `c.env.DB` at runtime, and as `env.DB` via `cloudflare:workers` in tests) with the full schema applied, migrated. All later tasks depend on this.
 
 - [ ] **Step 1: Create the D1 database**
 
@@ -189,9 +189,9 @@ Replace the file's contents with:
     "hono": "^4.9.8"
   },
   "devDependencies": {
-    "@cloudflare/vitest-pool-workers": "^0.8.0",
-    "@cloudflare/workers-types": "^4.20250918.0",
-    "vitest": "^2.1.0",
+    "@cloudflare/vitest-pool-workers": "^0.20.1",
+    "@cloudflare/workers-types": "^5.20260730.1",
+    "vitest": "^4.1.0",
     "wrangler": "^4.59.2"
   }
 }
@@ -207,38 +207,44 @@ Expected: installs `vitest` and `@cloudflare/vitest-pool-workers` without errors
 Create `vitest.config.js`:
 
 ```js
-import { defineWorkersConfig, readD1Migrations } from '@cloudflare/vitest-pool-workers/config';
 import path from 'node:path';
+import { cloudflareTest, readD1Migrations } from '@cloudflare/vitest-pool-workers';
+import { defineConfig } from 'vitest/config';
 
-export default defineWorkersConfig(async () => {
+export default defineConfig(async () => {
   const migrationsPath = path.join(__dirname, 'migrations');
   const migrations = await readD1Migrations(migrationsPath);
 
   return {
-    test: {
-      setupFiles: ['./test/apply-migrations.js'],
-      poolOptions: {
-        workers: {
-          wrangler: { configPath: './wrangler.toml' },
-          miniflare: {
-            bindings: { TEST_MIGRATIONS: migrations }
-          }
+    plugins: [
+      cloudflareTest({
+        wrangler: { configPath: './wrangler.toml' },
+        miniflare: {
+          bindings: { TEST_MIGRATIONS: migrations }
         }
-      }
+      })
+    ],
+    test: {
+      setupFiles: ['./test/apply-migrations.js']
     }
   };
 });
 ```
+
+This is the current (v0.20.x) `@cloudflare/vitest-pool-workers` API: a `cloudflareTest()` Vite plugin passed to `defineConfig()`'s `plugins` array. The older `defineWorkersConfig`/`test.poolOptions.workers` API has been removed upstream — do not use it.
 
 - [ ] **Step 8: Write the migration-apply test setup file**
 
 Create `test/apply-migrations.js`:
 
 ```js
-import { applyD1Migrations, env } from 'cloudflare:test';
+import { applyD1Migrations } from 'cloudflare:test';
+import { env } from 'cloudflare:workers';
 
 await applyD1Migrations(env.DB, env.TEST_MIGRATIONS);
 ```
+
+Note the split: `applyD1Migrations` comes from `cloudflare:test`, but `env` comes from `cloudflare:workers` (the old `cloudflare:test` `env`/`SELF` exports are deprecated in this version — use `cloudflare:workers` in all test files below).
 
 - [ ] **Step 9: Write a smoke test to verify the harness works**
 
@@ -246,7 +252,7 @@ Create `test/smoke.test.js`:
 
 ```js
 import { describe, it, expect } from 'vitest';
-import { env } from 'cloudflare:test';
+import { env } from 'cloudflare:workers';
 
 describe('test harness', () => {
   it('has a migrated DB binding', async () => {
@@ -672,7 +678,7 @@ Create `test/db.test.js`:
 
 ```js
 import { describe, it, expect, beforeEach } from 'vitest';
-import { env } from 'cloudflare:test';
+import { env } from 'cloudflare:workers';
 import {
   submitServer,
   listServers,
@@ -1493,7 +1499,7 @@ Create `test/routes/servers.test.js`:
 
 ```js
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { env } from 'cloudflare:test';
+import { env } from 'cloudflare:workers';
 import serversRouter from '../../src/routes/servers.js';
 
 beforeEach(async () => {
@@ -1698,7 +1704,7 @@ Create `test/routes/search.test.js`:
 
 ```js
 import { describe, it, expect, beforeEach } from 'vitest';
-import { env } from 'cloudflare:test';
+import { env } from 'cloudflare:workers';
 import searchRouter from '../../src/routes/search.js';
 import { submitServer, upsertService, upsertLayers } from '../../src/db.js';
 
