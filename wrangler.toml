@@ -20,6 +20,13 @@ max_retries = 3
 max_concurrency = 5
 dead_letter_queue = "arcgis-dlq"
 
+# Marks the server row as 'error' for any message that exhausted retries on the main queue,
+# so it doesn't stay stuck at 'crawling' forever with no way to retry it from the UI.
+[[queues.consumers]]
+queue = "arcgis-dlq"
+max_batch_size = 10
+max_batch_timeout = 30
+
 [[d1_databases]]
 binding = "DB"
 database_name = "arcgis-index"
