@@ -48,9 +48,30 @@ async function loadServers() {
     currentPage = page;
     renderTable(tbody, servers);
     renderPagination(page, pageSize, totalCount);
+    await ensureExpandedErrorsLoaded(servers);
   } catch (err) {
     tbody.innerHTML = `<tr><td colspan="5">Failed to load: ${escapeHtml(err.message)}</td></tr>`;
   }
+}
+
+async function ensureExpandedErrorsLoaded(servers) {
+  const staleIds = servers
+    .filter((s) => expandedErrorIds.has(s.id) && s.error_count > 0 && !serverErrorsCache.has(s.id))
+    .map((s) => s.id);
+
+  if (staleIds.length === 0) return;
+
+  await Promise.all(staleIds.map(async (id) => {
+    serverErrorsCache.set(id, { state: 'loading' });
+    try {
+      const { crawl_errors } = await getServerErrors(id);
+      serverErrorsCache.set(id, { state: 'loaded', errors: crawl_errors });
+    } catch (err) {
+      serverErrorsCache.set(id, { state: 'error' });
+    }
+  }));
+
+  renderTable(document.getElementById('serversTableBody'), servers);
 }
 
 function renderTable(tbody, servers) {
