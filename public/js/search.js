@@ -8,7 +8,6 @@ const emojiMap = {
 };
 
 let debounceTimer = null;
-let activeBbox = null;
 
 export function initSearchView() {
   const input = document.getElementById('searchQuery');
@@ -22,20 +21,22 @@ export function initSearchView() {
 }
 
 export function setActiveBboxAndSearch(bbox) {
-  activeBbox = bbox;
-  markSearchedBounds(bbox);
+  const roundedBbox = roundBbox(bbox);
+  markSearchedBounds(roundedBbox);
+  const rawText = document.getElementById('searchQuery').value.trim();
+  const { serverFilter, query } = extractFilters(rawText);
+  document.getElementById('searchQuery').value = buildBoxText({ bboxFilter: roundedBbox, serverFilter, query });
   runSearch();
 }
 
 export function applySearchState(state) {
-  const boxText = state.server ? `server:${state.server}${state.q ? ' ' + state.q : ''}` : (state.q || '');
-  document.getElementById('searchQuery').value = boxText;
+  const bboxFilter = parseBboxParam(state.bbox);
+  document.getElementById('searchQuery').value = buildBoxText({ bboxFilter, serverFilter: state.server, query: state.q });
   const typesToCheck = state.type && state.type.length > 0 ? state.type : null;
   document.querySelectorAll('#typeFilters input[type="checkbox"]').forEach((cb) => {
     cb.checked = typesToCheck ? typesToCheck.includes(cb.value) : true;
   });
-  activeBbox = parseBboxParam(state.bbox);
-  if (activeBbox) setMapBounds(activeBbox);
+  if (bboxFilter) setMapBounds(bboxFilter);
   runSearch({ skipUrlSync: true });
 }
 
@@ -47,18 +48,59 @@ function parseBboxParam(bboxString) {
   return { xmin, ymin, xmax, ymax };
 }
 
-function extractServerFilter(rawText) {
+// Rounds each bbox coordinate to 5 decimal places (~1.1m precision) so
+// map-drag-derived bounds display readably in the query text box.
+function roundBbox(bbox) {
+  return {
+    xmin: Number(bbox.xmin.toFixed(5)),
+    ymin: Number(bbox.ymin.toFixed(5)),
+    xmax: Number(bbox.xmax.toFixed(5)),
+    ymax: Number(bbox.ymax.toFixed(5))
+  };
+}
+
+function formatBboxToken(bbox) {
+  const r = roundBbox(bbox);
+  return `${r.xmin},${r.ymin},${r.xmax},${r.ymax}`;
+}
+
+// Builds the search box text with a consistent token order: bbox:, then
+// server:, then free text.
+function buildBoxText({ bboxFilter, serverFilter, query }) {
+  const parts = [];
+  if (bboxFilter) parts.push(`bbox:${formatBboxToken(bboxFilter)}`);
+  if (serverFilter) parts.push(`server:${serverFilter}`);
+  if (query) parts.push(query);
+  return parts.join(' ');
+}
+
+function parseBboxToken(value) {
+  const parts = value.split(',').map(Number);
+  if (parts.length !== 4 || parts.some((n) => !Number.isFinite(n))) return null;
+  const [xmin, ymin, xmax, ymax] = parts;
+  return { xmin, ymin, xmax, ymax };
+}
+
+function extractFilters(rawText) {
   const tokens = rawText.split(/\s+/).filter(Boolean);
   let serverFilter = null;
+  let bboxFilter = null;
   const remaining = [];
   for (const token of tokens) {
     if (!serverFilter && token.startsWith('server:') && token.length > 'server:'.length) {
       serverFilter = token.slice('server:'.length);
+    } else if (!bboxFilter && token.startsWith('bbox:') && token.length > 'bbox:'.length) {
+      const parsed = parseBboxToken(token.slice('bbox:'.length));
+      if (parsed) {
+        bboxFilter = parsed;
+      } else {
+        remaining.push(token);
+      }
     } else {
       remaining.push(token);
     }
   }
-  return { serverFilter, query: remaining.join(' ') };
+  return { serverFilter, bboxFilter, query: remaining.join(' ') };
 }
 
 function getSelectedTypes() {
@@ -67,15 +109,15 @@ function getSelectedTypes() {
 
 async function runSearch({ skipUrlSync = false } = {}) {
   const rawText = document.getElementById('searchQuery').value.trim();
-  const { serverFilter, query } = extractServerFilter(rawText);
+  const { serverFilter, bboxFilter, query } = extractFilters(rawText);
   const resultsEl = document.getElementById('searchResults');
   const selectedTypes = getSelectedTypes();
 
   if (!skipUrlSync) {
-    syncSearchUrl({ q: query, type: selectedTypes, bbox: activeBbox, server: serverFilter });
+    syncSearchUrl({ q: query, type: selectedTypes, bbox: bboxFilter, server: serverFilter });
   }
 
-  if (!query && !activeBbox && !serverFilter) {
+  if (!query && !bboxFilter && !serverFilter) {
     resultsEl.innerHTML = '';
     renderFootprints([]);
     return;
@@ -84,7 +126,7 @@ async function runSearch({ skipUrlSync = false } = {}) {
   resultsEl.innerHTML = '<div class="loading-state">Searching…</div>';
 
   try {
-    const results = await searchServices(query, selectedTypes, activeBbox, serverFilter);
+    const results = await searchServices(query, selectedTypes, bboxFilter, serverFilter);
     renderResults(resultsEl, results);
     renderFootprints(results);
   } catch (err) {
