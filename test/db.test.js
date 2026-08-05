@@ -10,7 +10,8 @@ import {
   upsertLayers,
   search,
   getServiceWithLayers,
-  getStats
+  getStats,
+  getServerErrors
 } from '../src/db.js';
 
 async function clearAllTables() {
@@ -42,7 +43,7 @@ describe('submitServer', () => {
 });
 
 describe('listServers / getServer / updateServerStatus / retryServer', () => {
-  it('lists servers with crawl_errors parsed as an array', async () => {
+  it('lists servers with an error_count instead of the full crawl_errors array', async () => {
     const { id } = await submitServer(env.DB, 'https://host/rest/services', '2026-01-01T00:00:00Z');
     await updateServerStatus(env.DB, id, {
       status: 'error',
@@ -52,10 +53,11 @@ describe('listServers / getServer / updateServerStatus / retryServer', () => {
       serviceCount: 0
     });
 
-    const servers = await listServers(env.DB);
-    expect(servers).toHaveLength(1);
-    expect(servers[0].status).toBe('error');
-    expect(servers[0].crawl_errors).toEqual([{ url: 'https://host/rest/services/A', reason: 'timeout' }]);
+    const result = await listServers(env.DB);
+    expect(result.servers).toHaveLength(1);
+    expect(result.servers[0].status).toBe('error');
+    expect(result.servers[0].error_count).toBe(1);
+    expect(result.servers[0].crawl_errors).toBeUndefined();
   });
 
   it('retryServer resets status to queued and clears error fields', async () => {
@@ -69,6 +71,93 @@ describe('listServers / getServer / updateServerStatus / retryServer', () => {
 
   it('getServer returns null for an unknown id', async () => {
     expect(await getServer(env.DB, 999999)).toBe(null);
+  });
+});
+
+describe('listServers pagination', () => {
+  async function seedServers(n) {
+    for (let i = 0; i < n; i++) {
+      const submittedAt = `2026-01-01T00:00:${String(i).padStart(2, '0')}Z`;
+      await submitServer(env.DB, `https://host-${i}/rest/services`, submittedAt);
+    }
+  }
+
+  it('returns the first page in submitted_at DESC order', async () => {
+    await seedServers(5);
+    const result = await listServers(env.DB, { page: 1, pageSize: 2 });
+    expect(result.page).toBe(1);
+    expect(result.pageSize).toBe(2);
+    expect(result.totalCount).toBe(5);
+    expect(result.servers).toHaveLength(2);
+    expect(result.servers[0].base_url).toBe('https://host-4/rest/services');
+    expect(result.servers[1].base_url).toBe('https://host-3/rest/services');
+  });
+
+  it('returns subsequent pages', async () => {
+    await seedServers(5);
+    const result = await listServers(env.DB, { page: 2, pageSize: 2 });
+    expect(result.servers).toHaveLength(2);
+    expect(result.servers[0].base_url).toBe('https://host-2/rest/services');
+    expect(result.servers[1].base_url).toBe('https://host-1/rest/services');
+  });
+
+  it('clamps an out-of-range page to the last valid page', async () => {
+    await seedServers(5);
+    const result = await listServers(env.DB, { page: 99, pageSize: 2 });
+    expect(result.page).toBe(3);
+    expect(result.servers).toHaveLength(1);
+    expect(result.servers[0].base_url).toBe('https://host-0/rest/services');
+  });
+
+  it('defaults to page 1 and pageSize 50 when not provided', async () => {
+    const result = await listServers(env.DB);
+    expect(result.page).toBe(1);
+    expect(result.pageSize).toBe(50);
+    expect(result.totalCount).toBe(0);
+    expect(result.servers).toEqual([]);
+  });
+});
+
+describe('listServers error_count', () => {
+  it('reports 0 for a server with no crawl_errors', async () => {
+    await submitServer(env.DB, 'https://host/rest/services', '2026-01-01T00:00:00Z');
+    const result = await listServers(env.DB);
+    expect(result.servers[0].error_count).toBe(0);
+  });
+
+  it('reports the array length for a server with crawl_errors', async () => {
+    const { id } = await submitServer(env.DB, 'https://host/rest/services', '2026-01-01T00:00:00Z');
+    await updateServerStatus(env.DB, id, {
+      status: 'error',
+      crawlErrors: [
+        { url: 'https://host/rest/services/A', reason: 'timeout' },
+        { url: 'https://host/rest/services/B', reason: 'timeout' }
+      ]
+    });
+    const result = await listServers(env.DB);
+    expect(result.servers[0].error_count).toBe(2);
+  });
+});
+
+describe('getServerErrors', () => {
+  it("returns a server's parsed crawl_errors", async () => {
+    const { id } = await submitServer(env.DB, 'https://host/rest/services', '2026-01-01T00:00:00Z');
+    await updateServerStatus(env.DB, id, {
+      status: 'error',
+      crawlErrors: [{ url: 'https://host/rest/services/A', reason: 'timeout' }]
+    });
+    const errors = await getServerErrors(env.DB, id);
+    expect(errors).toEqual([{ url: 'https://host/rest/services/A', reason: 'timeout' }]);
+  });
+
+  it('returns an empty array for a server with no crawl_errors', async () => {
+    const { id } = await submitServer(env.DB, 'https://host/rest/services', '2026-01-01T00:00:00Z');
+    const errors = await getServerErrors(env.DB, id);
+    expect(errors).toEqual([]);
+  });
+
+  it('returns null for an unknown server id', async () => {
+    expect(await getServerErrors(env.DB, 999999)).toBe(null);
   });
 });
 
