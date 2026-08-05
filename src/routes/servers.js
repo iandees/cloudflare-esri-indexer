@@ -1,5 +1,5 @@
 import { Hono } from 'hono';
-import { submitServer, listServers, retryServer, getServer, updateServerStatus } from '../db.js';
+import { submitServer, listServers, retryServer, getServer, getServerErrors, updateServerStatus } from '../db.js';
 import { getArcGISBaseUrl } from '../arcgis.js';
 
 const router = new Hono();
@@ -59,9 +59,22 @@ router.post('/servers', async (c) => {
   return c.json({ results });
 });
 
+const SERVERS_PAGE_SIZE = 50;
+
 router.get('/servers', async (c) => {
-  const servers = await listServers(c.env.DB);
-  return c.json(servers);
+  const rawPage = Number(c.req.query('page'));
+  const page = Number.isInteger(rawPage) && rawPage > 0 ? rawPage : 1;
+  const result = await listServers(c.env.DB, { page, pageSize: SERVERS_PAGE_SIZE });
+  return c.json(result);
+});
+
+router.get('/servers/:id/errors', async (c) => {
+  const id = Number(c.req.param('id'));
+  const crawlErrors = await getServerErrors(c.env.DB, id);
+  if (crawlErrors === null) {
+    return c.json({ error: 'Server not found' }, 404);
+  }
+  return c.json({ crawl_errors: crawlErrors });
 });
 
 router.post('/servers/:id/retry', async (c) => {

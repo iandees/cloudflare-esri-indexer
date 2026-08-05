@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { env } from 'cloudflare:workers';
 import serversRouter from '../../src/routes/servers.js';
+import { updateServerStatus } from '../../src/db.js';
 
 beforeEach(async () => {
   await env.DB.batch([
@@ -77,7 +78,7 @@ describe('POST /servers', () => {
     expect(body.results).toEqual([{ url: 'https://host/rest/services', status: 'error' }]);
 
     const listRes = await serversRouter.request('/servers', {}, env);
-    const [server] = await listRes.json();
+    const { servers: [server] } = await listRes.json();
     expect(server.status).toBe('error');
     expect(server.error).toContain('queue unavailable');
   });
@@ -133,7 +134,7 @@ describe('POST /servers', () => {
     expect(body.results).toEqual([{ url: 'https://host/rest/services', status: 'queued' }]);
 
     const listRes = await serversRouter.request('/servers', {}, env);
-    const [server] = await listRes.json();
+    const { servers: [server] } = await listRes.json();
     expect(server.name).toBe('Example County GIS');
   });
 
@@ -144,7 +145,7 @@ describe('POST /servers', () => {
     }, env);
 
     const listRes = await serversRouter.request('/servers', {}, env);
-    const [server] = await listRes.json();
+    const { servers: [server] } = await listRes.json();
     expect(server.name).toBe(null);
   });
 
@@ -167,8 +168,71 @@ describe('GET /servers', () => {
 
     const res = await serversRouter.request('/servers', {}, env);
     const body = await res.json();
-    expect(body).toHaveLength(1);
-    expect(body[0].base_url).toBe('https://host/rest/services');
+    expect(body.servers).toHaveLength(1);
+    expect(body.servers[0].base_url).toBe('https://host/rest/services');
+    expect(body.page).toBe(1);
+    expect(body.pageSize).toBe(50);
+    expect(body.totalCount).toBe(1);
+  });
+});
+
+describe('GET /servers pagination', () => {
+  it('defaults to page 1 with the fixed page size', async () => {
+    await serversRouter.request('/servers', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ urls: ['https://host/rest/services/Foo/MapServer'] })
+    }, env);
+
+    const res = await serversRouter.request('/servers', {}, env);
+    const body = await res.json();
+    expect(body.page).toBe(1);
+    expect(body.pageSize).toBe(50);
+    expect(body.totalCount).toBe(1);
+  });
+
+  it('clamps an out-of-range page to the last valid page', async () => {
+    await serversRouter.request('/servers', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ urls: ['https://host/rest/services/Foo/MapServer'] })
+    }, env);
+
+    const res = await serversRouter.request('/servers?page=99', {}, env);
+    const body = await res.json();
+    expect(body.page).toBe(1);
+    expect(body.servers).toHaveLength(1);
+  });
+
+  it('treats a non-numeric page as page 1', async () => {
+    const res = await serversRouter.request('/servers?page=abc', {}, env);
+    const body = await res.json();
+    expect(body.page).toBe(1);
+  });
+});
+
+describe('GET /servers/:id/errors', () => {
+  it('returns 404 for an unknown server id', async () => {
+    const res = await serversRouter.request('/servers/999999/errors', {}, env);
+    expect(res.status).toBe(404);
+  });
+
+  it("returns a server's full crawl_errors", async () => {
+    const submitRes = await serversRouter.request('/servers', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ urls: ['https://host/rest/services/Foo/MapServer'] })
+    }, env);
+    await submitRes.json();
+    const listRes = await serversRouter.request('/servers', {}, env);
+    const { servers: [server] } = await listRes.json();
+
+    await updateServerStatus(env.DB, server.id, {
+      status: 'error',
+      crawlErrors: [{ url: 'https://host/rest/services/A', reason: 'timeout' }]
+    });
+
+    const res = await serversRouter.request(`/servers/${server.id}/errors`, {}, env);
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.crawl_errors).toEqual([{ url: 'https://host/rest/services/A', reason: 'timeout' }]);
   });
 });
 
@@ -185,7 +249,7 @@ describe('POST /servers/:id/retry', () => {
     }, env);
     const { results } = await submitRes.json();
     const listRes = await serversRouter.request('/servers', {}, env);
-    const [server] = await listRes.json();
+    const { servers: [server] } = await listRes.json();
 
     env.ARCGIS_QUEUE.send.mockClear();
     const res = await serversRouter.request(`/servers/${server.id}/retry`, { method: 'POST' }, env);
@@ -206,7 +270,7 @@ describe('POST /servers/:id/retry', () => {
     }, env);
     await submitRes.json();
     const listRes = await serversRouter.request('/servers', {}, env);
-    const [server] = await listRes.json();
+    const { servers: [server] } = await listRes.json();
     expect(server.base_url).toBe('https://host/rest/services');
 
     env.ARCGIS_QUEUE.send.mockRejectedValueOnce(new Error('queue unavailable'));

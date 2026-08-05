@@ -20,16 +20,26 @@ export async function submitServer(db, baseUrl, submittedAt, name = null) {
   return { id: existing.id, status: 'duplicate' };
 }
 
-export async function listServers(db) {
-  const { results } = await db.prepare(
-    `SELECT id, base_url, name, status, error, crawl_errors, submitted_at, last_crawled_at, service_count
-     FROM servers ORDER BY submitted_at DESC`
-  ).all();
+export async function listServers(db, { page = 1, pageSize = 50 } = {}) {
+  const { count: totalCount } = await db.prepare('SELECT COUNT(*) AS count FROM servers').first();
+  const totalPages = Math.max(1, Math.ceil(totalCount / pageSize));
+  const requestedPage = Number.isInteger(page) && page > 0 ? page : 1;
+  const clampedPage = Math.min(requestedPage, totalPages);
+  const offset = (clampedPage - 1) * pageSize;
 
-  return results.map((row) => ({
-    ...row,
-    crawl_errors: row.crawl_errors ? JSON.parse(row.crawl_errors) : []
-  }));
+  const { results } = await db.prepare(
+    `SELECT id, base_url, name, status, error, submitted_at, last_crawled_at, service_count,
+            COALESCE(json_array_length(crawl_errors), 0) AS error_count
+     FROM servers ORDER BY submitted_at DESC, id DESC LIMIT ?1 OFFSET ?2`
+  ).bind(pageSize, offset).all();
+
+  return { servers: results, page: clampedPage, pageSize, totalCount };
+}
+
+export async function getServerErrors(db, id) {
+  const row = await db.prepare('SELECT crawl_errors FROM servers WHERE id = ?1').bind(id).first();
+  if (!row) return null;
+  return row.crawl_errors ? JSON.parse(row.crawl_errors) : [];
 }
 
 export async function getServer(db, id) {

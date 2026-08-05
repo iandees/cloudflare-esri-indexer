@@ -28,8 +28,12 @@ export function submitServers(urls) {
   });
 }
 
-export function listServers() {
-  return request('/api/servers');
+export function listServers(page = 1) {
+  return request(`/api/servers?page=${page}`);
+}
+
+export function getServerErrors(id) {
+  return request(`/api/servers/${id}/errors`);
 }
 
 export function retryServer(id) {
