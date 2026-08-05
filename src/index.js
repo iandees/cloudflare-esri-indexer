@@ -3,6 +3,7 @@ import { cors } from 'hono/cors';
 import serversRouter from './routes/servers.js';
 import searchRouter from './routes/search.js';
 import { crawlServer } from './crawler.js';
+import { updateServerStatus } from './db.js';
 
 const app = new Hono();
 
@@ -26,6 +27,28 @@ export default {
   fetch: app.fetch,
 
   async queue(batch, env) {
+    // A message only reaches the dead-letter queue after exhausting max_retries on the main
+    // processing queue — which, given crawlServer's own internal try/catch already reports
+    // ordinary crawl failures as a 'error' status, generally means even the *status write*
+    // itself kept failing (e.g. a transient D1 outage). Without this consumer, those servers
+    // are left stuck at 'crawling' forever with no automatic recovery.
+    if (batch.queue === 'arcgis-dlq') {
+      for (const message of batch.messages) {
+        try {
+          const { serverId } = message.body;
+          await updateServerStatus(env.DB, serverId, {
+            status: 'error',
+            error: 'Crawl failed after repeated retries and was moved to the dead-letter queue',
+            lastCrawledAt: new Date().toISOString()
+          });
+        } catch (err) {
+          console.error('Failed to record dead-lettered crawl:', err);
+        }
+        message.ack();
+      }
+      return;
+    }
+
     for (const message of batch.messages) {
       try {
         const { serverId, baseUrl } = message.body;
