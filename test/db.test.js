@@ -116,6 +116,32 @@ describe('listServers pagination', () => {
     expect(result.totalCount).toBe(0);
     expect(result.servers).toEqual([]);
   });
+
+  it('paginates every row exactly once when a batch submission ties submitted_at', async () => {
+    // Simulates POST /servers computing a single submittedAt for an entire batch: many rows
+    // share a byte-identical timestamp, so ORDER BY submitted_at DESC alone is not a total
+    // order. Paging must still return every row exactly once, with no duplicates or gaps.
+    const sharedSubmittedAt = '2026-01-01T00:00:00Z';
+    const submittedIds = [];
+    for (let i = 0; i < 7; i++) {
+      const { id } = await submitServer(env.DB, `https://batch-${i}/rest/services`, sharedSubmittedAt);
+      submittedIds.push(id);
+    }
+
+    const pageSize = 3;
+    const seenIds = [];
+    const totalPages = Math.ceil(submittedIds.length / pageSize);
+    for (let page = 1; page <= totalPages; page++) {
+      const result = await listServers(env.DB, { page, pageSize });
+      for (const server of result.servers) {
+        seenIds.push(server.id);
+      }
+    }
+
+    expect(seenIds).toHaveLength(submittedIds.length);
+    expect(new Set(seenIds).size).toBe(submittedIds.length);
+    expect([...seenIds].sort((a, b) => a - b)).toEqual([...submittedIds].sort((a, b) => a - b));
+  });
 });
 
 describe('listServers error_count', () => {

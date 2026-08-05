@@ -30,7 +30,7 @@ export async function listServers(db, { page = 1, pageSize = 50 } = {}) {
   const { results } = await db.prepare(
     `SELECT id, base_url, name, status, error, submitted_at, last_crawled_at, service_count,
             COALESCE(json_array_length(crawl_errors), 0) AS error_count
-     FROM servers ORDER BY submitted_at DESC LIMIT ?1 OFFSET ?2`
+     FROM servers ORDER BY submitted_at DESC, id DESC LIMIT ?1 OFFSET ?2`
   ).bind(pageSize, offset).all();
 
   return { servers: results, page: clampedPage, pageSize, totalCount };
