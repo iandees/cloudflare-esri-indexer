@@ -480,6 +480,50 @@ describe('upsertService / upsertLayers / search', () => {
     expect(results[0].bbox).toEqual({ xmin: -93.4, ymin: 44.9, xmax: -93.3, ymax: 45.0 });
   });
 
+  it('does not match a service bbox that overlaps but is not fully contained by the query bbox', async () => {
+    const { id: serverId } = await submitServer(env.DB, 'https://host/rest/services', '2026-01-01T00:00:00Z');
+
+    const hugeId = await upsertService(env.DB, {
+      serverId, url: 'https://host/rest/services/Nationwide/MapServer', name: 'Nationwide',
+      mapname: 'Nationwide', serviceIdentifier: 'Nationwide', serviceType: 'MapServer',
+      description: '', serviceDescription: '', docTitle: null, docSubject: null,
+      docCategory: null, docKeywords: null, currentVersion: '12', capabilities: '',
+      spatialReference: null, extent: null, authRequired: false, indexedAt: '2026-01-01T02:00:00Z'
+    });
+    // This service's bbox spans a huge area that overlaps the query bbox below but is not
+    // contained by it (it's a superset). Under old "intersects" semantics this would match;
+    // under "contains" semantics it must not.
+    await upsertLayers(env.DB, hugeId, [{
+      layerId: 0, name: 'L', layerType: 'Feature Layer', geometryType: 'esriGeometryPolygon',
+      description: '', displayField: null, minScale: 0, maxScale: 0, parentLayerId: null, fields: [],
+      extent: null, bbox: { xmin: -125, ymin: 25, xmax: -65, ymax: 49 }
+    }]);
+
+    const results = await search(env.DB, null, null, { xmin: -94, ymin: 44, xmax: -93, ymax: 46 });
+    expect(results).toHaveLength(0);
+  });
+
+  it('matches a service bbox that exactly equals the query bbox', async () => {
+    const { id: serverId } = await submitServer(env.DB, 'https://host/rest/services', '2026-01-01T00:00:00Z');
+
+    const exactId = await upsertService(env.DB, {
+      serverId, url: 'https://host/rest/services/Exact/MapServer', name: 'Exact',
+      mapname: 'Exact', serviceIdentifier: 'Exact', serviceType: 'MapServer',
+      description: '', serviceDescription: '', docTitle: null, docSubject: null,
+      docCategory: null, docKeywords: null, currentVersion: '12', capabilities: '',
+      spatialReference: null, extent: null, authRequired: false, indexedAt: '2026-01-01T02:00:00Z'
+    });
+    await upsertLayers(env.DB, exactId, [{
+      layerId: 0, name: 'L', layerType: 'Feature Layer', geometryType: 'esriGeometryPoint',
+      description: '', displayField: null, minScale: 0, maxScale: 0, parentLayerId: null, fields: [],
+      extent: null, bbox: { xmin: -93.4, ymin: 44.9, xmax: -93.3, ymax: 45.0 }
+    }]);
+
+    const results = await search(env.DB, null, null, { xmin: -93.4, ymin: 44.9, xmax: -93.3, ymax: 45.0 });
+    expect(results).toHaveLength(1);
+    expect(results[0].url).toBe('https://host/rest/services/Exact/MapServer');
+  });
+
   it('never matches a bbox filter against a service with no bbox', async () => {
     const { id: serverId } = await submitServer(env.DB, 'https://host/rest/services', '2026-01-01T00:00:00Z');
     await upsertService(env.DB, {

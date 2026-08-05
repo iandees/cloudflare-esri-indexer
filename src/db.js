@@ -266,7 +266,7 @@ export async function search(db, query, typeFilter, bbox, serverFilter) {
           ?3 IS NULL OR (
             s.bbox_xmax IS NOT NULL AND s.bbox_xmin IS NOT NULL AND
             s.bbox_ymax IS NOT NULL AND s.bbox_ymin IS NOT NULL AND
-            s.bbox_xmax >= ?3 AND s.bbox_xmin <= ?4 AND s.bbox_ymax >= ?5 AND s.bbox_ymin <= ?6
+            s.bbox_xmin >= ?3 AND s.bbox_xmax <= ?4 AND s.bbox_ymin >= ?5 AND s.bbox_ymax <= ?6
           )
         )
         AND (?7 IS NULL OR s.server_id = ?7)
@@ -304,7 +304,7 @@ export async function search(db, query, typeFilter, bbox, serverFilter) {
               ?1 IS NULL OR (
                 bbox_xmax IS NOT NULL AND bbox_xmin IS NOT NULL AND
                 bbox_ymax IS NOT NULL AND bbox_ymin IS NOT NULL AND
-                bbox_xmax >= ?1 AND bbox_xmin <= ?2 AND bbox_ymax >= ?3 AND bbox_ymin <= ?4
+                bbox_xmin >= ?1 AND bbox_xmax <= ?2 AND bbox_ymin >= ?3 AND bbox_ymax <= ?4
               )
             )
         AND (?5 IS NULL OR lower(service_type) IN (SELECT value FROM json_each(?5)))
